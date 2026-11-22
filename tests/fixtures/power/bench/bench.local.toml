@@ -1,0 +1,8 @@
+# Synthetic stand-in for rustyfarian-power's git-ignored bench/bench.local.toml.
+# Same board keys as the real file; the MACs are fake.
+
+[boards.s3-heltec]
+mac = "aa:bb:cc:00:00:01"
+
+[boards.s3]
+mac = "aa:bb:cc:00:00:02"

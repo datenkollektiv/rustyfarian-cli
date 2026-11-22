@@ -1,0 +1,19 @@
+c3-mini1/retention        hal_c3_rtc_retention, idf_c3_rtc_retention
+c3-mini1/pir-wake         hal_c3_deep_sleep_gpio, idf_c3_deep_sleep_gpio
+esp32-feather/anylow           hal_esp32_deep_sleep_gpio--anylow, idf_esp32_deep_sleep_gpio--anylow
+esp32-feather/anylow-multi     hal_esp32_deep_sleep_gpio--anylow-multi, idf_esp32_deep_sleep_gpio--anylow-multi
+esp32-feather/battery          hal_esp32_battery, idf_esp32_battery
+esp32-feather/ext1-wake        hal_esp32_deep_sleep_gpio, idf_esp32_deep_sleep_gpio
+esp32-feather/retention        hal_esp32_rtc_retention
+esp32-feather/sleep            hal_esp32_deep_sleep_gpio, idf_esp32_deep_sleep_gpio
+s3/sleep            hal_s3_deep_sleep_gpio, idf_s3_deep_sleep_gpio
+s3/r2               hal_s3_deep_sleep_gpio--r2, idf_s3_deep_sleep_gpio--r2
+s3/r3               hal_s3_deep_sleep_gpio--r3, idf_s3_deep_sleep_gpio--r3
+s3/r4               hal_s3_deep_sleep_gpio--r4, idf_s3_deep_sleep_gpio--r4
+s3/r4-guard         hal_s3_deep_sleep_gpio--r4-guard, idf_s3_deep_sleep_gpio--r4-guard
+s3/touch-wake       hal_s3_deep_sleep_gpio, idf_s3_deep_sleep_gpio
+s3-heltec/retention        idf_s3_rtc_retention
+s3-heltec/battery          hal_s3_battery, idf_s3_battery
+s3-heltec/battery-calib    hal_s3_battery--calib, idf_s3_battery--calib
+s3-heltec/rail-gate        hal_s3_power_rail_gate, idf_s3_power_rail_gate
+s3-heltec/rail-gate-ve     hal_s3_power_rail_gate--meter, idf_s3_power_rail_gate--meter

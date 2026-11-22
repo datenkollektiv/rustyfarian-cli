@@ -1,0 +1,15 @@
+[licenses]
+# ISC and BSD-3-Clause arrive with the rustls stack (ring, rustls-webpki, untrusted, subtle);
+# see ADR-007.
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "ISC", "BSD-3-Clause"]
+
+[bans]
+# The fleet client trusts exactly one private root and uses the ring provider only (ADR-007).
+# None of these may come back through a feature flag or a dependency.
+deny = [
+    { name = "webpki-roots" },
+    { name = "aws-lc-rs" },
+    { name = "aws-lc-sys" },
+    { name = "rustls-native-certs" },
+    { name = "rustls-pemfile" },
+]
