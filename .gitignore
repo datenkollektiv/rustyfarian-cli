@@ -1,0 +1,19 @@
+# Claude Code setup stays local, as in the sibling repos; AGENTS.md is the tracked guide for AI tools.
+.claude/
+CLAUDE.md
+# Staged agent packs from the agents-toolbox; reviewed, never committed.
+review-queue/
+# Project-local scratch files.
+tmp/
+# Project memory — kept private on purpose (not committed).
+memory/
+# Feature requests to other repos: transient drafts, never committed and never linked from tracked docs.
+docs/feature-requests/
+
+
+# Added by cargo
+
+/target
+
+# Devcontainer: the vendored agents-toolbox setup stays local, as in the sibling repos.
+.devcontainer

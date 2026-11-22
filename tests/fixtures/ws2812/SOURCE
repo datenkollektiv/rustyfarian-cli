@@ -1,0 +1,4 @@
+repo: rustyfarian-ws2812
+branch: stm32-spike
+commit: c6c877e51fed3508e97bfb73238618393b0a5ae7
+dirty: no

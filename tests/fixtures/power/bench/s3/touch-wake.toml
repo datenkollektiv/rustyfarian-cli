@@ -1,0 +1,51 @@
+# Touch wake on the CrowPanel 1.28" (ESP32-S3), both tiers, attended: the CST816S pulls INT (GPIO5)
+# low on a tap, which wakes the chip through EXT1 with bit 5 set (mask 0x20).
+# A finger moving on the screen makes INT pulse on every touch event, so the board wakes again and again
+# without a rejection (a finger already resting when the chip sleeps may produce no new event, so keep
+# it moving); once the finger lifts it sleeps through to the 60 s timer. Nothing to wire.
+# No step waits for Enter: the finger step needs a new cycle number, so the tap's repeated `S3BENCH` lines cannot satisfy it.
+examples = ["hal_s3_deep_sleep_gpio", "idf_s3_deep_sleep_gpio"]
+
+[[step]]
+say = "Wait for the boot line; the board sleeps a few seconds later"
+expect = 'S3BENCH tier=\w+ cycle=\d+ reset=\w+ cause=\w+ mask=0x[0-9a-f]+'
+timeout = 15
+optional = true
+attended = true   # part of the touch flow: shows the boot so the next instruction stays on screen
+arm = false
+
+[[step]]
+say = "Now: tap the screen once, briefly (wait a few seconds after the boot line first)"
+expect = 'S3BENCH tier=\w+ cycle=(?P<tap>\d+) reset=DeepSleep cause=Ext1 mask=0x20'
+reject = 'try_sleep failed|PANIC|panicked|Guru Meditation|TG1WDT_SYS_RST|abort\(\)|WDT'
+timeout = 60
+attended = true
+arm = false
+
+# Each boot prints its `S3BENCH` line three times, so a new cycle number tells the finger's wake from the tap's.
+# Not a `duration` step: every re-wake is a deep sleep that drops the USB-Serial-JTAG port, and a
+# duration step needs the link to stay up.
+[[step]]
+say = "Now: put a finger on the screen and keep it moving slightly until the next instruction: each touch event wakes the board again"
+expect = 'S3BENCH tier=\w+ cycle=(?!(?P=tap)\b)(?P<rest>\d+) reset=DeepSleep cause=Ext1 mask=0x20'
+# A second attempt in one boot means a rejected sleep; a resting finger must not cause one.
+reject = 'ATTEMPT tier=\w+ n=(?:[2-9]|\d\d+) |try_sleep failed|PANIC|panicked|Guru Meditation|TG1WDT_SYS_RST|abort\(\)|WDT'
+timeout = 60
+attended = true
+arm = false
+
+[[step]]
+say = "Keep the finger moving on the screen: the board must wake once more, with a new cycle number"
+expect = 'S3BENCH tier=\w+ cycle=(?!(?P=rest)\b)\d+ reset=DeepSleep cause=Ext1 mask=0x20'
+reject = 'ATTEMPT tier=\w+ n=(?:[2-9]|\d\d+) |try_sleep failed|PANIC|panicked|Guru Meditation|TG1WDT_SYS_RST|abort\(\)|WDT'
+timeout = 60
+attended = true
+arm = false
+
+[[step]]
+say = "Now: lift the finger and keep hands off: the board sleeps through to the 60 s timer"
+expect = 'S3BENCH tier=\w+ cycle=\d+ reset=DeepSleep cause=Timer mask=0x0'
+reject = 'try_sleep failed|PANIC|panicked|Guru Meditation|TG1WDT_SYS_RST|abort\(\)|WDT'
+timeout = 90
+attended = true
+arm = false

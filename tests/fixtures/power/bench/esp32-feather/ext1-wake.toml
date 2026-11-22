@@ -1,0 +1,42 @@
+# Single-pin EXT1 wake and held-pin rejection on GPIO4 (Feather V2 pin A5), with a jumper wire to 3V3.
+# Covers "timer and single-pin EXT1 wake report Ext1 with bit 4" and "ESP32 held-pin try_sleep returns
+# Rejected" on both tiers (multi-pin `AnyLow` is not part of this check).
+# Use the 3V3 pin only, never 5V/USB. GPIO4 is an input with the internal pull-down on.
+# On a rig with a B3F on A5, don't press it during this check: the jumper puts 3V3 on the same pin, so a
+# bare wire shorts 3V3 to GND; a 1 kΩ resistor as the jumper limits that to 3.3 mA and still reads HIGH.
+examples = ["hal_esp32_deep_sleep_gpio", "idf_esp32_deep_sleep_gpio"]
+# The wire steps start at once (no Enter): each expect step's first pattern is a fresh wake, so earlier lines cannot satisfy it.
+
+[[step]]
+say = "Hands off: wait until the board is asleep (A5 unconnected)"
+expect = 'Sleeping: GPIO4 AnyHigh'
+timeout = 15
+optional = true   # can be printed before the port reopens after reset
+arm = false       # must read the backlog from the reset
+attended = true   # part of the wire flow: absorbs the boot output, so the next instruction stays on screen
+
+[[step]]
+say = "Now: touch A5 (GPIO4) to 3V3 for about a second, then remove the wire"
+expect = ['Wake cause: Ext1 .*fired pins: 0x10, GPIO4 fired: true', 'Sleeping: GPIO4 AnyHigh']
+reject = 'try_sleep failed|PANIC|panicked|Guru Meditation|abort\(\)|WDT'
+timeout = 60
+attended = true
+arm = false
+
+[[step]]
+say = "Now: connect A5 to 3V3 and leave it there: the wake pin is held, so every attempt must be rejected"
+# ESP32 guard `Always`: the pins are read before entry, so a held pin returns Rejected and the example retries every 50 ms.
+expect = ['Wake cause: Ext1 .*GPIO4 fired: true', 'GPIO4 level before sleep: High', 'try_sleep rejected \(first\).*kind=Rejected', 'try_sleep rejected: 20 so far']
+reject = 'try_sleep failed|PANIC|panicked|Guru Meditation|abort\(\)|WDT'
+timeout = 60
+attended = true
+arm = false
+
+[[step]]
+say = "Now: remove the wire: the board must sleep and wake on the 60 s timer, with no EXT1 wake"
+# Rejections stop only once the pin reads LOW; the timer wake proves the board slept after the release.
+expect = ['Wake cause: Timer', 'GPIO4 level before sleep: Low']
+reject = 'Wake cause: Ext1|try_sleep failed|PANIC|panicked|Guru Meditation|abort\(\)|WDT'
+timeout = 80
+attended = true   # follows the held wire above
+arm = false

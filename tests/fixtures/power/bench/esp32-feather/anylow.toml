@@ -1,0 +1,51 @@
+# Single-pin AnyLow wake on GPIO4 (Feather V2 pin A5), pull-up, both tiers (bench variant `anylow`).
+# Unattended: with A5 unconnected the pull-up must hold, so only the timer wakes the board.
+# Attended: a jumper wire from A5 to GND wakes it (EXT1 bit 4), held it is rejected, released the timer wakes it.
+# Covers single-pin `AnyLow` and the low polarity of "wake mask matches the physical pin" on the ESP32.
+examples = ["hal_esp32_deep_sleep_gpio--anylow", "idf_esp32_deep_sleep_gpio--anylow"]
+
+[[step]]
+say = "Wait for the first sleep (A5 unconnected)"
+expect = 'Sleeping: GPIO4 AnyLow'
+timeout = 15
+optional = true   # can be printed before the port reopens after reset
+arm = false       # must read the backlog from the reset
+
+[[step]]
+say = "Hands off (A5 unconnected): the pull-up holds, so the board wakes on the 60 s timer only"
+expect = ['Wake cause: Timer', 'GPIO4 level before sleep: High']
+reject = 'Wake cause: Ext1|try_sleep failed|PANIC|panicked|Guru Meditation|abort\(\)|WDT'
+timeout = 75
+arm = false
+
+[[step]]
+say = "Hands off: wait until the board is asleep (A5 unconnected)"
+expect = 'Sleeping: GPIO4 AnyLow'
+timeout = 15
+optional = true   # can be printed before the port reopens after reset
+arm = false       # must read the backlog from the reset
+attended = true   # part of the wire flow: absorbs the boot output, so the next instruction stays on screen
+
+[[step]]
+say = "Now: touch A5 (GPIO4) to GND for about a second, then remove the wire"
+expect = ['Wake cause: Ext1 .*fired pins: 0x10, GPIO4 fired: true', 'Sleeping: GPIO4 AnyLow']
+reject = 'try_sleep failed|PANIC|panicked|Guru Meditation|abort\(\)|WDT'
+timeout = 60
+attended = true
+arm = false
+
+[[step]]
+say = "Now: connect A5 to GND and leave it there: the wake pin is held, so every attempt must be rejected"
+expect = ['Wake cause: Ext1 .*GPIO4 fired: true', 'GPIO4 level before sleep: Low', 'try_sleep rejected \(first\).*kind=Rejected', 'try_sleep rejected: 20 so far']
+reject = 'try_sleep failed|PANIC|panicked|Guru Meditation|abort\(\)|WDT'
+timeout = 60
+attended = true
+arm = false
+
+[[step]]
+say = "Now: remove the wire: the board must sleep and wake on the 60 s timer, with no EXT1 wake"
+expect = ['Wake cause: Timer', 'GPIO4 level before sleep: High']
+reject = 'Wake cause: Ext1|try_sleep failed|PANIC|panicked|Guru Meditation|abort\(\)|WDT'
+timeout = 80
+attended = true   # follows the held wire above
+arm = false

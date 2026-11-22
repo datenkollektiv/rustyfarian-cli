@@ -1,0 +1,7 @@
+# Per-machine board values for rustyfarian-bench; copy to bench/bench.local.toml (git-ignored).
+# The Heltec V3 and the CrowPanel are both ESP32-S3: under each board, add a `mac` key
+# with that board's MAC as `just bench-detect` reports it (aa:bb:cc:dd:ee:ff, quoted).
+
+[boards.s3-heltec]
+
+[boards.s3]

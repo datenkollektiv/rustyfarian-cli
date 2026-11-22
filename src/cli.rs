@@ -1,0 +1,673 @@
+//! Command-line surface: clap derives `--help`, `--version` and usage errors (exit 2).
+
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand};
+
+use crate::flash::{Chip, Stack};
+
+#[derive(Parser)]
+#[command(version, about, arg_required_else_help = true)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Command,
+    /// Consumer repo with bench/bench.toml, read by `list` [default: current directory]
+    #[arg(long, value_name = "DIR")]
+    pub repo: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+pub enum Command {
+    /// List the bench scenarios
+    List,
+    /// Detect connected boards
+    Detect,
+    /// Run a job on a bench board
+    Run,
+    /// Build here, run the check on a remote bench host
+    #[command(after_help = SUBMIT_AFTER_HELP)]
+    Submit(SubmitArgs),
+    /// Host-machine tooling (toolchain and build environment)
+    Host {
+        #[command(subcommand)]
+        command: HostCommand,
+    },
+    /// Attached-board tooling (via espflash)
+    Board {
+        #[command(subcommand)]
+        command: BoardCommand,
+    },
+    /// Fleet tooling: version proposal and release bundles (Eclipse hawkBit Management API)
+    Fleet {
+        #[command(subcommand)]
+        command: FleetCommand,
+    },
+}
+
+const SUBMIT_AFTER_HELP: &str = "\
+Environment:
+  RUSTYFARIAN_BENCH_URL    the bench host's base URL, when --bench is not given (empty = unset)
+  RUSTYFARIAN_BENCH_TOKEN  bearer token, printable ASCII; over plain http only to loopback
+  RUSTYFARIAN_BENCH_CA     PEM file with the one CA that signed the bench's certificate (https)
+
+Exit codes:
+  0    submitted; with --wait, the verdict is pass
+  1    a build or image command failed; with --wait, any other verdict
+  2    bad config, a scenario the bench cannot run, or the bench refused or was unreachable
+  3    with --wait: the verdict is unverified or incomplete
+  130  stopped with Ctrl-C (a job already submitted keeps running on the bench host)";
+
+/// The flags of `submit`, as the Python client's `submit` takes them.
+#[derive(clap::Args)]
+pub struct SubmitArgs {
+    /// Board key, e.g. `s3`
+    pub board: String,
+    /// Example name
+    pub example: String,
+    /// The bench host's base URL [default: $RUSTYFARIAN_BENCH_URL]
+    #[arg(long, value_name = "URL")]
+    pub bench: Option<String>,
+    /// Check on the board, when several list the example
+    #[arg(long)]
+    pub check: Option<String>,
+    /// Flash image to upload instead of building one (skips the build and the `image` command)
+    #[arg(long, value_name = "PATH")]
+    pub image: Option<PathBuf>,
+    /// Skip the build; the `image` command still runs
+    #[arg(long)]
+    pub no_build: bool,
+    /// Wait for the verdict and exit with it
+    #[arg(long)]
+    pub wait: bool,
+}
+
+/// What `board flash` and `board build` share, so the two cannot drift apart.
+#[derive(clap::Args)]
+pub struct BuildOpts {
+    /// Binary or example name, e.g. idf_c3_watchtower_spiel
+    pub name: String,
+    /// Cargo features, comma- or space-separated (may be empty); the target's
+    /// `required-features` are added automatically
+    pub features: Option<String>,
+    /// Pass --no-default-features to the IDF build (always on for hal_*)
+    #[arg(long)]
+    pub no_default_features: bool,
+    /// Chip, when the name does not carry it as its second `_` token
+    #[arg(long, value_enum)]
+    pub chip: Option<Chip>,
+    /// Cargo target directory [default: target/idf for idf_*, target/hal for hal_*]
+    #[arg(long, value_name = "DIR")]
+    pub target_dir: Option<PathBuf>,
+    /// Stack, instead of the `idf_`/`hal_` name prefix; the name is then free
+    #[arg(long, value_enum)]
+    pub stack: Option<Stack>,
+    /// Build hal in release mode [default: debug]; idf is always release, so this has no
+    /// effect there
+    #[arg(long)]
+    pub release: bool,
+    /// Pass -Zbuild-std=CRATES to cargo, e.g. core,alloc; needs a nightly or esp toolchain
+    #[arg(long, value_name = "CRATES")]
+    pub build_std: Option<String>,
+}
+
+#[derive(Subcommand)]
+pub enum BoardCommand {
+    /// Show chip and flash info of the attached board
+    Info,
+    /// Print the device id: the SoftAP MAC's last two bytes, optionally prefixed
+    ///
+    /// With MAC (the base MAC as `espflash board-info` prints it) nothing touches the
+    /// board. Without it, the MAC is read from the attached board, which RESETS the
+    /// board. The port is picked as in `board info` (ESPFLASH_PORT, else the single
+    /// USB serial port). The id is the last two bytes of base MAC + 1, e.g.
+    /// 02:00:00:00:97:28 gives 9729. Only the id goes to stdout.
+    DeviceId {
+        /// Base MAC address, six colon-separated hex bytes; read from the board if omitted
+        mac: Option<String>,
+        /// Text and a dash put before the id, e.g. `rgb-clock` gives rgb-clock-9729
+        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        prefix: Option<String>,
+    },
+    /// Build a binary with cargo and flash it with espflash; never opens a monitor
+    ///
+    /// Run from the consumer's workspace root, or from a standalone package. NAME is
+    /// `idf_<chip>_<demo>` (ESP-IDF stack, release build) or `hal_<chip>_<demo>`
+    /// (esp-hal stack, debug build); the package and bin/example kind are looked up with
+    /// `cargo metadata`. With `--stack` NAME is free (e.g. vault_fw) and the chip is
+    /// `--chip`, else the second `_` token. FEATURES is comma- or space-separated and
+    /// may be empty. The port is `--port`, else as in `board info`. The bootloader is
+    /// the IDF-built one of the build, or `--bootloader`. espflash always gets
+    /// `--chip <mcu>`, so a different attached board fails instead of being flashed.
+    /// This command never opens a monitor; use `board monitor`.
+    Flash {
+        #[command(flatten)]
+        build: BuildOpts,
+        /// Partition table CSV [default: ./partitions.csv (idf) or the package's (hal), if present]
+        #[arg(long, value_name = "FILE")]
+        partition_table: Option<PathBuf>,
+        /// Serial port; wins over ESPFLASH_PORT and detection
+        #[arg(long)]
+        port: Option<PathBuf>,
+        /// Bootloader image, used as is instead of the IDF-built one (either stack)
+        #[arg(long, value_name = "FILE")]
+        bootloader: Option<PathBuf>,
+    },
+    /// Build a binary exactly as `board flash` would, then stop; never touches a port
+    ///
+    /// Takes the same NAME, FEATURES and build flags as `board flash` and runs the same
+    /// cargo command (stack, chip, required-features and Xtensa toolchain handling
+    /// included), but has none of flash's port, partition-table or bootloader options
+    /// and never runs espflash. The exit code is cargo's.
+    Build {
+        #[command(flatten)]
+        build: BuildOpts,
+    },
+    /// Build a binary as `board flash` would, then write a merged image file; never touches a port
+    ///
+    /// Takes the same NAME, FEATURES and build flags as `board flash`, with the same
+    /// bootloader and partition-table choice, then runs `espflash save-image --merge`
+    /// into OUTPUT. No port is looked up or opened, so no board needs to be attached.
+    /// OUTPUT's directory must exist. An existing OUTPUT is moved aside to `.<name>.previous`,
+    /// restored if espflash fails or writes nothing, and deleted on success; after a Ctrl-C
+    /// the old image stays at `.<name>.previous`. The exit code is cargo's or espflash's.
+    SaveImage {
+        #[command(flatten)]
+        build: BuildOpts,
+        /// Partition table CSV [default: ./partitions.csv (idf) or the package's (hal), if present]
+        #[arg(long, value_name = "FILE")]
+        partition_table: Option<PathBuf>,
+        /// Bootloader image, used as is instead of the IDF-built one (either stack)
+        #[arg(long, value_name = "FILE")]
+        bootloader: Option<PathBuf>,
+        /// Image file to write; an existing one is kept as `.<name>.previous` until espflash succeeds
+        #[arg(long, value_name = "FILE")]
+        output: PathBuf,
+    },
+    /// Show the board's serial log: wraps `espflash monitor`
+    ///
+    /// Runs `--non-interactive` (plain log, no key handling) unless `--interactive` is
+    /// given. espflash resets the board before it listens, so the first seconds of the
+    /// boot log may already be gone. The port is `--port`, else as in `board info`.
+    /// Without `--seconds` it runs until Ctrl-C. With `--seconds` it stops after that
+    /// time and exits 0; if espflash ends first, its own exit code is passed through.
+    /// The log is espflash's stdout; with `--output` it goes to stdout and to the file.
+    Monitor {
+        /// Serial port; wins over ESPFLASH_PORT and detection
+        #[arg(long)]
+        port: Option<PathBuf>,
+        /// Stop after this many seconds (at least 1) and exit 0 [default: run until Ctrl-C]
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+        seconds: Option<u64>,
+        /// Also write the log to FILE (created or truncated; its directory must exist)
+        #[arg(long, value_name = "FILE")]
+        output: Option<PathBuf>,
+        /// Hand the terminal to espflash's interactive monitor (keys such as Ctrl-R reset
+        /// the board); needs a terminal, so it cannot be combined with --seconds or --output
+        #[arg(long, conflicts_with_all = ["seconds", "output"])]
+        interactive: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum FleetCommand {
+    /// Build the DDI lab image of an idf_* binary and write the fleet's release bundle
+    ///
+    /// Run from the consumer's workspace root, with DDI_BASE_URL exported (this tool
+    /// does not read the consumer's dotenv file; `just` loads it). Builds with
+    /// `--features ota-ddi-lab`, wraps the ELF with `espflash save-image`, checks the
+    /// image against the OTA slot of partitions.csv and its header, then writes
+    /// tmp/ddi-bundle/<BINARY>-v<VERSION>.bin with .sha256, .version and .chip
+    /// (never .sig). The previous bundle of the same name is removed just before the
+    /// build starts (after every pre-build check has passed), so a failed build leaves
+    /// none; a refused image or a failed step after the build removes the new one.
+    ///
+    /// Without VERSION the fleet's Management API is asked for the versions in use
+    /// and `version [<proposal>]: ` is prompted on stderr; an empty line accepts it.
+    /// With VERSION a version the fleet already used is refused. If the fleet cannot
+    /// be asked, a hint is printed and the build goes on; `--offline` skips the fleet
+    /// entirely. Fleet access is as for `fleet next-version`.
+    ///
+    /// FLEET_ROOT_CERT is required unless --offline: the PEM file with the one root certificate of the fleet
+    /// backend. Nothing else is trusted, no public CA.
+    ///
+    /// This builds a bundle on this machine; to list the bundles the fleet backend already
+    /// stores, see `fleet bundles`.
+    Bundle {
+        /// ESP-IDF binary or example, e.g. idf_c3_watchtower_spiel
+        binary: String,
+        /// MAJOR.MINOR.PATCH, each at most 65535; asked for if omitted
+        version: Option<String>,
+        /// Also consider this device's version (the higher of its installed set and its
+        /// reported `version` attribute) when proposing or warning
+        #[arg(long, value_name = "ID", conflicts_with = "offline")]
+        device: Option<String>,
+        /// Management API base URL [default: $FLEET_MGMT_URL, else https://127.0.0.1:8081]
+        #[arg(long, value_name = "URL", conflicts_with = "offline")]
+        mgmt_url: Option<String>,
+        /// Do not contact the fleet: no credentials, no hint, no version check
+        #[arg(long)]
+        offline: bool,
+        /// Chip, when the name does not carry it as its second `_` token
+        #[arg(long, value_enum)]
+        chip: Option<Chip>,
+        /// Cargo target directory
+        #[arg(long, value_name = "DIR")]
+        target_dir: Option<PathBuf>,
+        /// Flash size passed to `espflash save-image`: 256kb, 512kb, 1mb ... 128mb
+        #[arg(long, value_name = "SIZE", default_value = "4mb", value_parser = flash_size)]
+        flash_size: String,
+    },
+    /// Print the next free version of a binary, proposed from the fleet backend
+    ///
+    /// Asks the Management API (standard Eclipse hawkBit endpoints, so a real hawkBit
+    /// server and the lab fleet backend both work) for every version of BINARY and
+    /// prints the highest plus one patch, or 0.1.0 if there is none. Only the version
+    /// goes to stdout; failures go to stderr with a non-zero exit (3 backend not
+    /// reachable, 4 credentials rejected or no terminal to ask on, 1 anything else, including
+    /// only one of FLEET_MGMT_USER and FLEET_MGMT_PASSWORD being set).
+    ///
+    /// The URL is --mgmt-url, else FLEET_MGMT_URL, else https://127.0.0.1:8081. It is
+    /// https only (TLS 1.3), to the IP address the server certificate names; plain http://
+    /// and https://localhost are refused. Credentials: FLEET_MGMT_USER and
+    /// FLEET_MGMT_PASSWORD (both or neither; the password is at least 16 bytes), else a no-echo prompt on the terminal.
+    ///
+    /// FLEET_ROOT_CERT is required: the PEM file with the one root certificate of the fleet
+    /// backend. Nothing else is trusted, no public CA.
+    NextVersion {
+        /// Binary name, e.g. idf_c3_watchtower_spiel; modules named BINARY or BINARY-v* count
+        binary: String,
+        /// Also consider this device's version: the higher of its installed set and its
+        /// reported `version` attribute (GET /rest/v1/targets/ID/attributes)
+        #[arg(long, value_name = "ID")]
+        device: Option<String>,
+        /// Management API base URL [default: $FLEET_MGMT_URL, else https://127.0.0.1:8081]
+        #[arg(long, value_name = "URL")]
+        mgmt_url: Option<String>,
+    },
+    /// List the fleet's devices as a table, once or refreshed with --watch
+    ///
+    /// Asks the Management API (standard Eclipse hawkBit endpoints) for every target and
+    /// prints `devices: N`, then a table of ID, UPDATE (hawkBit's update status), LAST POLL
+    /// (UTC) and AGO (by this machine's clock). With --details the output is that of
+    /// the fleet backend's device listing instead: a summary line (`server now:` from the HTTP Date
+    /// header, else `local now:`; `poll interval:` from pollStatus when a device has one;
+    /// `devices: N`), then ID, CHIP, INSTALLED, REPORTED, MISMATCH, HEALTH, REASON,
+    /// LAST POLL, LAST FEEDBACK and LAST ACTION; UPDATE and AGO are not shown. Each device
+    /// is also asked for its attributes, installed set and newest action; a device deleted
+    /// meanwhile shows `-`. HEALTH, REASON, LAST FEEDBACK and the last known version come
+    /// from the optional target fields fleetHealth, fleetHealthReason, fleetLastFeedbackAt
+    /// and fleetLastKnownInstalledVersion; a real hawkBit does not send them and shows `-`.
+    /// Any fleetHealth value is shown, escaped; an unknown one is not an error. With --json it is:
+    /// --json prints the fleet backend's own device view (`GET /rest/v1/fleet/devices`) as JSON
+    /// on stdout, every field kept, terminal-unsafe characters escaped; a health value outside
+    /// the backend's closed set (never_polled, stale, silent, rolled_back, failed,
+    /// offered_not_retrieved, pending, ok) is an error (exit 1) that does not repeat the value.
+    ///
+    /// With --watch SECS (10 to 9999) the table is drawn again every SECS seconds until
+    /// Ctrl-C or the first failure; there is no retry, so rejected credentials are tried
+    /// once. The screen is cleared only on a terminal; piped, frames follow each other
+    /// separated by a blank line. Exit codes, URL and credentials are as for
+    /// `fleet next-version` (3 backend not reachable, 4 credentials rejected, 1 anything
+    /// else). Only the table goes to stdout; failures go to stderr.
+    ///
+    /// The URL is --mgmt-url, else FLEET_MGMT_URL, else https://127.0.0.1:8081. It is
+    /// https only (TLS 1.3), to the IP address the server certificate names; plain http://
+    /// and https://localhost are refused. Credentials: FLEET_MGMT_USER and
+    /// FLEET_MGMT_PASSWORD (both or neither; the password is at least 16 bytes), else a no-echo prompt on the terminal,
+    /// asked once before the first fetch.
+    ///
+    /// FLEET_ROOT_CERT is required: the PEM file with the one root certificate of the fleet
+    /// backend. Nothing else is trusted, no public CA.
+    Devices {
+        /// Refresh every SECS seconds (10 to 9999) until Ctrl-C
+        #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u16).range(10..=9999))]
+        watch: Option<u16>,
+        /// Print the fleet backend's device listing layout: summary line and ten columns (3 requests per device)
+        #[arg(long)]
+        details: bool,
+        /// Print the fleet backend's device view as JSON instead of a table (strict about health)
+        #[arg(long, conflicts_with_all = ["watch", "details"])]
+        json: bool,
+        /// Management API base URL [default: $FLEET_MGMT_URL, else https://127.0.0.1:8081]
+        #[arg(long, value_name = "URL")]
+        mgmt_url: Option<String>,
+    },
+    /// List the release bundles the fleet backend stores, as a table or JSON
+    ///
+    /// Asks the fleet backend's bundle listing (`GET /rest/v1/fleet/bundles`), newest first,
+    /// and follows `nextAfter` page by page (1000 rows each, at most 20 pages; a longer
+    /// listing is an error, not a cut-off). Prints a summary line (server time, bytes and
+    /// count used against their limits, total), then ID, NAME, VERSION, CHIP, SIZE, SHA256
+    /// (12 hex digits), CREATED, TARGET, STATE, REFS (assigned, installed, open actions,
+    /// rollouts) and DELETABLE (`yes`, `no`, or what blocks the delete). Deleted bundles are
+    /// listed only with --deleted.
+    ///
+    /// With --json the merged listing is printed as one JSON document (the first page's
+    /// summary, every row, `nextAfter` null), every field kept, terminal-unsafe characters
+    /// escaped. An answer that is not a bundle view, or that names a `blockedBy` reason
+    /// outside the backend's closed set, is an error (exit 1) that does not repeat it.
+    ///
+    /// This lists what is already uploaded; `fleet bundle` builds a new bundle on this machine,
+    /// and `fleet bundles push` uploads one it wrote.
+    /// Exit codes, URL, credentials and FLEET_ROOT_CERT are as for `fleet devices`
+    /// (3 backend not reachable, 4 credentials rejected, 1 anything else). Only the listing
+    /// goes to stdout; failures go to stderr.
+    ///
+    /// The options of the listing cannot be combined with `push` or `delete`.
+    #[command(args_conflicts_with_subcommands = true)]
+    Bundles {
+        #[command(subcommand)]
+        command: Option<BundlesCommand>,
+        /// Print the merged listing as JSON instead of a table
+        #[arg(long)]
+        json: bool,
+        /// Include bundles that were deleted
+        #[arg(long)]
+        deleted: bool,
+        /// Management API base URL [default: $FLEET_MGMT_URL, else https://127.0.0.1:8081]
+        #[arg(long, value_name = "URL")]
+        mgmt_url: Option<String>,
+    },
+    /// Enrol a device on the fleet backend, or issue it a new token
+    ///
+    /// `create` and `rotate` show a device token, once, on stdout, and only when stdout is a
+    /// terminal: a pipe or a redirect is refused before anything is asked or connected.
+    /// Exit codes, URL, credentials and FLEET_ROOT_CERT are as for `fleet devices`.
+    Targets {
+        #[command(subcommand)]
+        command: TargetsCommand,
+    },
+    /// Assign a bundle to a device, after confirming the device, name and version
+    ///
+    /// --confirm must be exactly `<device>:<name>@<version>` (split at the first `:` and the
+    /// last `@`), byte for byte. Everything is read before anything is written, and every
+    /// refusal (exit 1) comes before the first write: the bundle must be live, generic or bound
+    /// to this device, and have a chip; the device must exist, have no open action, and have
+    /// reported that same chip. Without BUNDLE-ID the one live bundle with that name and
+    /// version is used (none or several are refused: give the id).
+    ///
+    /// Then the distribution set of the bundle is looked up (and created when missing), the
+    /// device is assigned that set, and the assignment is read back. Writes are sent once and
+    /// never retried; when an answer is lost, check `fleet devices` before trying again.
+    /// --json prints the server's assignment answer instead of one line.
+    /// Exit codes, URL, credentials and FLEET_ROOT_CERT are as for `fleet devices`.
+    Assign {
+        /// Bundle id, digits only (see `fleet bundles`)
+        #[arg(value_name = "BUNDLE-ID", value_parser = bundle_id)]
+        bundle_id: Option<u64>,
+        /// The device to assign to; when given it must be the device of --confirm
+        #[arg(long, value_name = "ID")]
+        target: Option<String>,
+        /// `<device>:<name>@<version>`, repeated exactly
+        #[arg(long, value_name = "DEVICE:NAME@VERSION")]
+        confirm: String,
+        /// Print the server's assignment answer as JSON
+        #[arg(long)]
+        json: bool,
+        /// Management API base URL [default: $FLEET_MGMT_URL, else https://127.0.0.1:8081]
+        #[arg(long, value_name = "URL")]
+        mgmt_url: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum TargetsCommand {
+    /// Enrol a new device; the backend issues its token, shown once
+    ///
+    /// The device is read first: one that already exists is refused (recover a lost token with
+    /// `fleet targets rotate`, never with a second create). The create is sent once and never
+    /// retried; when its answer is lost, rotate the token.
+    Create {
+        /// Device id: 3 to 20 of a-z, 0-9, `-`; not starting with `svc-`
+        #[arg(value_name = "ID")]
+        id: String,
+        /// Management API base URL [default: $FLEET_MGMT_URL, else https://127.0.0.1:8081]
+        #[arg(long, value_name = "URL")]
+        mgmt_url: Option<String>,
+    },
+    /// Issue an existing device a new token, shown once
+    ///
+    /// --confirm must repeat the id exactly. The device is read first: one with an open action
+    /// is refused, since the new token would end that action as error 2001, unless
+    /// --open-action says to do it anyway. The token is made here (16 random bytes, 32 hex
+    /// digits) and sent with a PUT, once, never retried; when the answer is lost, rotate again.
+    Rotate {
+        /// Device id: 3 to 20 of a-z, 0-9, `-`; not starting with `svc-`
+        #[arg(value_name = "ID")]
+        id: String,
+        /// The device id, repeated exactly
+        #[arg(long, value_name = "ID")]
+        confirm: String,
+        /// Rotate although the device has an open action (it will end as error 2001)
+        #[arg(long)]
+        open_action: bool,
+        /// Management API base URL [default: $FLEET_MGMT_URL, else https://127.0.0.1:8081]
+        #[arg(long, value_name = "URL")]
+        mgmt_url: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum BundlesCommand {
+    /// Upload a bundle written by `fleet bundle` to the fleet backend
+    ///
+    /// IMAGE is the `<name>.bin` that `fleet bundle` wrote, with its sidecars `.sha256`,
+    /// `.version` and `.chip` beside it (a `.sig` next to it is refused: signed bundles are
+    /// not accepted here). The name is the file name without `.bin`: 1 to 64 characters of
+    /// letters, digits, `.`, `_` and `-`, not starting with `.` or `-`. The image may be at
+    /// most 8 MiB, each sidecar 128 bytes; every file is checked before any connection.
+    ///
+    /// Exactly one binding: --target ID offers the bundle to that device only (the device is
+    /// read first and must be enrolled), --generic offers it to any device. Sent as one
+    /// multipart POST with a 120 second timeout, never retried: when the answer is lost, list
+    /// the bundles (`fleet bundles`) before trying again. A refusal prints the server's text as
+    /// `HTTP <status>: <text>` (exit 1). On success one line names the new bundle on stdout.
+    ///
+    /// `fleet bundle` builds the bundle; `fleet bundles` lists what is already uploaded.
+    /// Exit codes, URL, credentials and FLEET_ROOT_CERT are as for `fleet devices`.
+    Push {
+        /// The image file, `<name>.bin`
+        #[arg(value_name = "IMAGE")]
+        image: PathBuf,
+        /// Offer the bundle to this device only (3 to 20 of a-z, 0-9, `-`)
+        #[arg(
+            long,
+            value_name = "ID",
+            conflicts_with = "generic",
+            required_unless_present = "generic"
+        )]
+        target: Option<String>,
+        /// Offer the bundle to any device
+        #[arg(long)]
+        generic: bool,
+        /// Management API base URL [default: $FLEET_MGMT_URL, else https://127.0.0.1:8081]
+        #[arg(long, value_name = "URL")]
+        mgmt_url: Option<String>,
+    },
+    /// Delete a bundle from the fleet backend, after confirming its name and version
+    ///
+    /// The bundle is read first (the listing with deleted bundles, newest 20 pages at most).
+    /// --confirm must be exactly `<name>@<version>` as the server reports it, byte for byte:
+    /// case and trailing spaces count. A mismatch, a bundle that is already deleted or one the
+    /// listing does not show is refused (exit 1) before anything is written. A bundle that is
+    /// still in use is refused by the server with its reason. The delete is sent once and never
+    /// retried; when the answer is lost, list the bundles (`fleet bundles --deleted`).
+    ///
+    /// `fleet bundles` shows the ID and the name@version to confirm; `fleet bundle` builds new
+    /// bundles. Exit codes, URL, credentials and FLEET_ROOT_CERT are as for `fleet devices`.
+    Delete {
+        /// Bundle id, digits only (see `fleet bundles`)
+        #[arg(value_name = "ID", value_parser = bundle_id)]
+        id: u64,
+        /// The bundle's `<name>@<version>`, repeated exactly
+        #[arg(long, value_name = "NAME@VERSION")]
+        confirm: String,
+        /// Management API base URL [default: $FLEET_MGMT_URL, else https://127.0.0.1:8081]
+        #[arg(long, value_name = "URL")]
+        mgmt_url: Option<String>,
+    },
+}
+
+/// Decimal digits only: no sign, no fraction, no overflow.
+fn bundle_id(s: &str) -> Result<u64, String> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("the bundle id is digits only".to_string());
+    }
+    s.parse()
+        .map_err(|_| "the bundle id is too large".to_string())
+}
+
+/// The flash sizes `espflash` knows; a value parser, so a typo is a usage error before any work.
+const FLASH_SIZES: [&str; 10] = [
+    "256kb", "512kb", "1mb", "2mb", "4mb", "8mb", "16mb", "32mb", "64mb", "128mb",
+];
+
+fn flash_size(s: &str) -> Result<String, String> {
+    let lower = s.to_ascii_lowercase();
+    if FLASH_SIZES.contains(&lower.as_str()) {
+        Ok(lower)
+    } else {
+        Err(format!("one of {}", FLASH_SIZES.join(", ")))
+    }
+}
+
+#[derive(Subcommand)]
+pub enum HostCommand {
+    /// Print the host target triple of the active rustc
+    Target,
+    /// Shared build RAM disk at /Volumes/RustBuilds (macOS only)
+    Ramdisk {
+        #[command(subcommand)]
+        command: RamdiskCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum RamdiskCommand {
+    /// Create and mount the RAM disk and its targets/{hal,idf,avr} namespaces
+    ///
+    /// Size in GiB: RUSTBUILDS_RAMDISK_SIZE_GB, else the legacy RAMDISK_SIZE_GB, else 6.
+    /// Checked only when a new disk is created; already attached is not an error.
+    Attach,
+    /// Unmount and free the RAM disk (its contents are lost)
+    Detach,
+    /// Remove target trees that hold no file newer than DAYS days
+    ///
+    /// Covers every targets/{hal,idf,avr}/<repo> tree. Trees whose .cargo-lock a running
+    /// build holds open are skipped; a build that starts mid-prune is not fully protected.
+    /// To wipe the whole disk, run `detach` then `attach`.
+    Prune {
+        /// Age threshold in days (at least 1)
+        #[arg(value_name = "DAYS", default_value_t = 7, value_parser = clap::value_parser!(u32).range(1..))]
+        days: u32,
+    },
+    /// Exit 0 if the RAM disk is mounted, 1 if not; prints nothing
+    ///
+    /// Checked with `diskutil info`, not a directory check. Always exit 1 on non-macOS.
+    Mounted,
+}
+
+impl Command {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Command::List => "list",
+            Command::Detect => "detect",
+            Command::Run => "run",
+            Command::Submit(_) => "submit",
+            Command::Host { .. } => "host",
+            Command::Board { .. } => "board",
+            Command::Fleet { .. } => "fleet",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn cli_definition_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn repo_goes_before_list_and_list_takes_nothing() {
+        let parse = |args: &[&str]| {
+            let mut full = vec!["rustyfarian-cli"];
+            full.extend_from_slice(args);
+            Cli::try_parse_from(full)
+        };
+        let cli = parse(&["--repo", "x", "list"]).unwrap();
+        assert_eq!(cli.repo, Some(PathBuf::from("x")));
+        assert!(parse(&["list"]).unwrap().repo.is_none());
+        assert!(parse(&["list", "--repo", "x"]).is_err());
+        assert!(parse(&["list", "extra"]).is_err());
+    }
+
+    #[test]
+    fn fleet_devices_watch_is_a_required_value_from_10_to_9999() {
+        let parse = |args: &[&str]| {
+            let mut full = vec!["rustyfarian-cli", "fleet", "devices"];
+            full.extend_from_slice(args);
+            Cli::try_parse_from(full)
+        };
+        let watch = |args: &[&str]| match parse(args).map(|c| c.command) {
+            Ok(Command::Fleet {
+                command: FleetCommand::Devices { watch, .. },
+            }) => Ok(watch),
+            Ok(_) => unreachable!("fleet devices parses to Devices"),
+            Err(e) => Err(e.kind()),
+        };
+        assert_eq!(watch(&[]), Ok(None));
+        assert_eq!(watch(&["--watch", "10"]), Ok(Some(10)));
+        assert_eq!(watch(&["--watch", "9999"]), Ok(Some(9999)));
+        for bad in ["9", "10000", "abc", "-1", "0"] {
+            assert!(watch(&["--watch", bad]).is_err(), "{bad}");
+        }
+        assert!(watch(&["--watch"]).is_err());
+    }
+
+    fn ramdisk(args: &[&str]) -> Result<RamdiskCommand, clap::error::ErrorKind> {
+        let mut full = vec!["rustyfarian-cli", "host", "ramdisk"];
+        full.extend_from_slice(args);
+        match Cli::try_parse_from(full).map(|c| c.command) {
+            Ok(Command::Host {
+                command: HostCommand::Ramdisk { command },
+            }) => Ok(command),
+            Ok(_) => unreachable!("host ramdisk parses to Ramdisk"),
+            Err(e) => Err(e.kind()),
+        }
+    }
+
+    #[test]
+    fn ramdisk_prune_days_defaults_to_7_and_needs_a_positive_number() {
+        let days = |args: &[&str]| match ramdisk(args) {
+            Ok(RamdiskCommand::Prune { days }) => Ok(days),
+            Ok(_) => unreachable!(),
+            Err(kind) => Err(kind),
+        };
+        assert_eq!(days(&["prune"]), Ok(7));
+        assert_eq!(days(&["prune", "1"]), Ok(1));
+        for bad in ["0", "-1", "abc", "1.5", "+x"] {
+            assert!(days(&["prune", bad]).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn ramdisk_mounted_and_attach_take_no_arguments() {
+        assert!(ramdisk(&["mounted"]).is_ok());
+        assert!(ramdisk(&["mounted", "/Volumes/x"]).is_err());
+        assert!(ramdisk(&["attach"]).is_ok());
+        assert!(ramdisk(&["attach", "--size", "4"]).is_err());
+    }
+
+    #[test]
+    fn flash_size_accepts_the_known_set_in_any_case() {
+        assert_eq!(flash_size("4MB").as_deref(), Ok("4mb"));
+        assert_eq!(flash_size("256KB").as_deref(), Ok("256kb"));
+        for bad in ["", "4", "4mbx", "3mb", "4mb;ls", "-4mb", "4 mb"] {
+            assert!(flash_size(bad).is_err(), "{bad:?}");
+        }
+    }
+}
