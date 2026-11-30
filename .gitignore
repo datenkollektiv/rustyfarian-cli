@@ -5,6 +5,8 @@ CLAUDE.md
 review-queue/
 # Project-local scratch files.
 tmp/
+# Release pre-flight, plan and record: internal, kept local as in the sibling repos.
+release/
 # Project memory — kept private on purpose (not committed).
 memory/
 # Feature requests to other repos: transient drafts, never committed and never linked from tracked docs.

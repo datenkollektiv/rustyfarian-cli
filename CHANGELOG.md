@@ -12,33 +12,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 First public release: install with `cargo install --git https://github.com/datenkollektiv/rustyfarian-cli --tag v0.1.0 --locked` (ADR-006).
 
 ### Added
-- Family CI: the four host workflows, Dependabot and the `ci-*` recipes
-- `fleet devices --json` and `fleet bundles [--json] [--deleted]`
-- `fleet bundles push` and `fleet bundles delete`
-- `fleet targets create`, `fleet targets rotate` and `fleet assign`
-- Crate skeleton with clap subcommands
-- `host target` subcommand
-- `host ramdisk attach`, `detach`, `prune` and `mounted` subcommands
-- `board info` subcommand
-- `board device-id` subcommand
-- `board flash` subcommand
-- `fleet bundle` and `fleet next-version` subcommands
-- `fleet devices` subcommand with `--watch`
-- Fleet trust for a private root from `FLEET_ROOT_CERT`
-- `board flash` for ESP32-S3 and free binary names
-- `board monitor` subcommand
-- `bench.toml`, `bench.local.toml` and scenario loader as a library module (no subcommand yet)
-- `list` subcommand with a top-level `--repo`, byte-identical to the Python client
-- `board build` subcommand: the `board flash` build without flashing
-- `board flash` and `board build`: `--release`, `--build-std` and automatic `required-features`
-- `board monitor --interactive`
-- `board save-image` writes the merged flash image of a build without opening a port
-- `submit` builds here and uploads the image and scenario to the bench host's `serve`, with `--wait` for the verdict; https trusts exactly the CA in `RUSTYFARIAN_BENCH_CA` (ADR-010)
-- `just msrv` builds and tests on the `rust-version` from `Cargo.toml`
+- `list`: bench scenarios from `bench.toml` and `bench.local.toml`, with output identical to the Python client
+- `board`: `info`, `device-id`, `build`, `flash`, `save-image` and `monitor` (with `--interactive`)
+- `board build` and `board flash`: ESP32-S3 support, `--release`, `--build-std` and automatic `required-features`
+- `submit`: builds locally, uploads to the bench host's `serve` and returns the verdict with `--wait` (ADR-010)
+- `host`: `target` and `ramdisk attach`, `detach`, `prune` and `mounted`
+- `fleet`: `devices` (`--watch`, `--json`), `bundle`, `bundles` (`push`, `delete`), `next-version`, `targets create` and `rotate`, and `assign`
+- Family CI with four host workflows, Dependabot and `just msrv`
 
 ### Changed
-- Every fleet command speaks TLS 1.3 only, trusts exactly the one root in `FLEET_ROOT_CERT` (now mandatory) and refuses `http://` (ADR-007)
-- Fleet passwords shorter than 16 bytes are refused before any connection
-- Rust 1.88 is the minimum supported version
-- `board flash` passes `--chip` to espflash, so a board of another chip is refused
-- `board flash` and `board build` add the Xtensa gcc to cargo's PATH for esp32/s3 when it is missing
+- Fleet commands use TLS 1.3 only, trust exactly the root in the now-required `FLEET_ROOT_CERT` and refuse `http://` (ADR-007)
+- Fleet passwords shorter than 16 bytes are refused before connecting
+- `board flash` passes `--chip` to espflash, so it refuses a board with a different chip
+- `board build` and `board flash` add the Xtensa gcc to PATH for ESP32 and ESP32-S3 when it is missing
+- The minimum supported Rust version is 1.88
