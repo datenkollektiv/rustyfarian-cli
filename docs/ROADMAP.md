@@ -1,8 +1,9 @@
 # Roadmap
 
-*Last updated: November 2026*
+*Last updated: December 2026*
 
-Seeded from `VISION.md` (created 2026-11-22): the first milestone is a thin proof of concept against one consumer's unchanged `bench.toml`, then the full Python client, then the family glue.
+v0.1.0 shipped `list`, `submit`, the `board` and `host` commands and the fleet client (see `CHANGELOG.md`).
+Next: `detect`, `run` and the `results.jsonl` writer, so a consumer can run local checks without the Python client, then the first consumer migration.
 
 ```mermaid
 %%{init: {
@@ -22,21 +23,16 @@ Seeded from `VISION.md` (created 2026-11-22): the first milestone is a thin proo
 timeline
     title rustyfarian-cli Roadmap
 
-    Ready     : host ramdisk subcommands (feature-doc)
-              : bench.toml + bench.local.toml loading with contract tests (feature-doc)
-              : list proof of concept against rustyfarian-power (feature-doc)
-              : board flash v3 and board build for rustyfarian-power (feature-doc)
-              : board monitor --interactive (feature-doc)
-              : fleet operator commands over TLS (feature-doc)
-              : publish to GitHub with tagged cargo install --git (ADR-006)
-              : board save-image for the remote bench (feature-doc)
-              : submit to serve with bearer-token auth, ahead of detect (feature-doc)
+    Ready     : detect with MAC, chip and USB VID:PID board selection (feature-doc)
+              : results.jsonl writer with format contract tests (feature-doc)
+              : run in four slices (feature-doc) (after detect and the writer)
 
-    Mid term  : detect with MAC, chip and USB VID:PID board selection
-              : run via espflash subprocess (after detect)
-              : results.jsonl writer with format contract tests
+    Near term : doctor and bench-remote-env subcommands
+              : Outside-user hygiene: completions, man page, --json on reads, client table, CONTRIBUTING
+              : First consumer migration off the Python client (after run)
 
-    Long term : doctor and bench-remote-env subcommands
-              : Release binaries for CI and the bench host (ADR-006 stage 2)
-              : Move the five bench consumers off Python
+    Mid term  : Release binaries for CI and the bench host (ADR-009)
+              : fleet behind a default-on cargo feature (ADR proposal)
+
+    Long term : Move all five bench consumers off Python
 ```
