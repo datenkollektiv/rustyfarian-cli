@@ -6,7 +6,7 @@ desk-work: available
 # Feature: board save-image v1
 
 Writes the merged flash image that `submit` uploads, from the same build as `board flash`.
-Asked for by rustyfarian-power on 2026-11-29 (remote bench request); prerequisite of `submit-v1.md`.
+Asked for by rustyfarian-power on 2026-11-29 (remote bench request); prerequisite of `archive/submit-v1.md`.
 
 ## Decisions
 | Decision | Reason | Rejected Alternative |
