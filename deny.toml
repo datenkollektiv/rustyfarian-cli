@@ -3,6 +3,11 @@
 # see ADR-007.
 allow = ["MIT", "Apache-2.0", "Unicode-3.0", "ISC", "BSD-3-Clause"]
 
+# ADR-011: serialport enumerates USB VID:PID and serial; MPL-2.0 for this crate only.
+[[licenses.exceptions]]
+name = "serialport"
+allow = ["MPL-2.0"]
+
 [bans]
 # The fleet client trusts exactly one private root and uses the ring provider only (ADR-007).
 # None of these may come back through a feature flag or a dependency.

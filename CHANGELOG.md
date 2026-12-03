@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- `detect`: probes every candidate port as the Python client does; `detect <TARGET>` picks a bench board by chip, pinned MAC or USB VID:PID and prints its port
+- `serialport` dependency under an MPL-2.0 licence exception (ADR-011)
+
 ## [0.1.0] - 2026-11-30
 
 First public release: install with `cargo install --git https://github.com/datenkollektiv/rustyfarian-cli --tag v0.1.0 --locked` (ADR-006).

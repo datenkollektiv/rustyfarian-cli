@@ -14,19 +14,44 @@ fn line(marker: &str, colour: &str, msg: &str, tty: bool) -> String {
     }
 }
 
-fn emit(marker: &str, colour: &str, msg: &str) {
-    let mut out = io::stdout().lock();
-    let text = line(marker, colour, msg, out.is_terminal());
+/// Where a line goes. Stdout is the default; a command whose stdout carries data (`detect
+/// TARGET` prints the port there) sends its diagnostics to stderr.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stream {
+    Stdout,
+    Stderr,
+}
+
+fn emit(stream: Stream, marker: &str, colour: &str, msg: &str) {
     // A closed pipe (`submit | head`) must not panic the way `println!` does.
-    let _ = writeln!(out, "{text}").and_then(|()| out.flush());
+    match stream {
+        Stream::Stdout => {
+            let mut out = io::stdout().lock();
+            let text = line(marker, colour, msg, out.is_terminal());
+            let _ = writeln!(out, "{text}").and_then(|()| out.flush());
+        }
+        Stream::Stderr => {
+            let mut out = io::stderr().lock();
+            let text = line(marker, colour, msg, out.is_terminal());
+            let _ = writeln!(out, "{text}").and_then(|()| out.flush());
+        }
+    }
 }
 
 pub fn info(msg: &str) {
-    emit("\u{2022}", "36", msg);
+    info_to(Stream::Stdout, msg);
 }
 
 pub fn warn(msg: &str) {
-    emit("!", "33", msg);
+    warn_to(Stream::Stdout, msg);
+}
+
+pub fn info_to(stream: Stream, msg: &str) {
+    emit(stream, "\u{2022}", "36", msg);
+}
+
+pub fn warn_to(stream: Stream, msg: &str) {
+    emit(stream, "!", "33", msg);
 }
 
 #[cfg(test)]

@@ -204,6 +204,50 @@ impl BenchConfig {
             &board.image
         }
     }
+
+    /// `find`: scenarios for an example name, a `board/check` name, or a whole board.
+    pub fn find(&self, target: &str) -> Result<Vec<&Scenario>, ConfigError> {
+        let by = |hit: &dyn Fn(&Scenario) -> bool| -> Vec<&Scenario> {
+            self.scenarios.iter().filter(|s| hit(s)).collect()
+        };
+        let found = by(&|s| s.examples.iter().any(|e| e == target));
+        if !found.is_empty() {
+            return Ok(found);
+        }
+        let found = by(&|s| format!("{}/{}", s.board.key, s.name) == target);
+        if !found.is_empty() {
+            return Ok(found);
+        }
+        let found = by(&|s| s.board.key == target);
+        if !found.is_empty() {
+            return Ok(found);
+        }
+        Err(ConfigError::new(format!(
+            "no bench scenario for {}",
+            py_repr(target)
+        )))
+    }
+
+    /// The one board `target` names, for commands that look for a board (`detect`).
+    /// A target spanning several boards is an error: picking one would be a guess.
+    pub fn find_board(&self, target: &str) -> Result<&Board, ConfigError> {
+        let scenarios = self.find(target)?;
+        let mut keys: Vec<&str> = Vec::new();
+        for s in &scenarios {
+            if !keys.contains(&s.board.key.as_str()) {
+                keys.push(&s.board.key);
+            }
+        }
+        match (keys.as_slice(), scenarios.first()) {
+            ([_], Some(first)) => Ok(&first.board),
+            _ => Err(ConfigError::new(format!(
+                "{} is used by several boards ({}); name one board instead, e.g. `detect {}`",
+                py_repr(target),
+                keys.join(", "),
+                keys.first().copied().unwrap_or("<board>")
+            ))),
+        }
+    }
 }
 
 /// `_read_toml`: IO, UTF-8 and syntax errors all become `"{path}: {error}"`.
@@ -347,4 +391,86 @@ pub fn load(repo: &Path) -> Result<BenchConfig, ConfigError> {
         scenarios,
         image,
     })
+}
+
+#[cfg(test)]
+mod find_tests {
+    use super::*;
+
+    fn power() -> BenchConfig {
+        load(Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/power"
+        )))
+        .expect("power fixture")
+    }
+
+    fn named(found: &[&Scenario]) -> Vec<String> {
+        found
+            .iter()
+            .map(|s| format!("{}/{}", s.board.key, s.name))
+            .collect()
+    }
+
+    #[test]
+    fn an_example_name_finds_every_scenario_listing_it() {
+        let cfg = power();
+        let example = cfg.scenarios[0].examples[0].clone();
+        let found = cfg.find(&example).unwrap();
+        assert!(!found.is_empty());
+        assert!(found.iter().all(|s| s.examples.contains(&example)));
+    }
+
+    #[test]
+    fn a_board_check_name_finds_one_and_a_board_key_finds_all_its_scenarios() {
+        let cfg = power();
+        assert_eq!(
+            named(&cfg.find("c3-mini1/retention").unwrap()),
+            ["c3-mini1/retention"]
+        );
+        let all = cfg.find("c3-mini1").unwrap();
+        assert_eq!(named(&all), ["c3-mini1/retention", "c3-mini1/pir-wake"]);
+    }
+
+    #[test]
+    fn an_example_wins_over_a_board_key() {
+        let mut cfg = power();
+        // The example name `s3` shadows the board key `s3`, as in Python.
+        cfg.scenarios[0].examples.push("s3".into());
+        assert_eq!(cfg.find("s3").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_unknown_target_is_a_config_error_with_python_quoting() {
+        let cfg = power();
+        assert_eq!(
+            cfg.find("nope").unwrap_err().message(),
+            "no bench scenario for 'nope'"
+        );
+        assert_eq!(
+            cfg.find("it's").unwrap_err().message(),
+            "no bench scenario for \"it's\""
+        );
+    }
+
+    #[test]
+    fn find_board_returns_the_board_and_refuses_several() {
+        let cfg = power();
+        assert_eq!(cfg.find_board("c3-mini1").unwrap().key, "c3-mini1");
+        // An example listed by two boards is the several-boards case.
+        let mut shared = cfg.clone();
+        let (a, b) = (0, shared.scenarios.len() - 1);
+        assert_ne!(shared.scenarios[a].board.key, shared.scenarios[b].board.key);
+        shared.scenarios[a].examples.push("both".into());
+        shared.scenarios[b].examples.push("both".into());
+        let err = shared.find_board("both").unwrap_err();
+        let msg = err.message();
+        assert!(
+            msg.starts_with("'both' is used by several boards ("),
+            "{msg}"
+        );
+        assert!(msg.contains("name one board"), "{msg}");
+        assert!(msg.contains(&shared.scenarios[a].board.key), "{msg}");
+        assert!(msg.contains(&shared.scenarios[b].board.key), "{msg}");
+    }
 }
