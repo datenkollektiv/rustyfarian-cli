@@ -1,0 +1,6 @@
+env:
+  IDF_VERSION: "v6.1"
+  XTENSA_VERSION: 1.97.0.0
+jobs:
+  wave:
+    uses: datenkollektiv/rustyfarian-ci/.github/workflows/host-checks.yml@v1

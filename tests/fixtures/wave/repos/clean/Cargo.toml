@@ -1,0 +1,8 @@
+[workspace.metadata.rustyfarian]
+wave = "2026-12"
+
+[workspace.dependencies]
+rgb = "0.8.1"
+pennant = "0.9"
+embassy-futures = "0.1.2"
+esp-hal = "=1.2.2"

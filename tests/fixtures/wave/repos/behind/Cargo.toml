@@ -1,0 +1,5 @@
+[workspace.metadata.rustyfarian]
+wave = "2026-11"
+
+[workspace.dependencies]
+rgb = "0.8"

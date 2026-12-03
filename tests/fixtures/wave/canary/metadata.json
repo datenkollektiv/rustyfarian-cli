@@ -1,0 +1,6 @@
+{"packages": [
+  {"name": "pennant", "version": "0.8.1", "source": "registry+https://github.com/rust-lang/crates.io-index", "features": {"old": []}},
+  {"name": "pennant", "version": "0.9.3", "source": "registry+https://github.com/rust-lang/crates.io-index", "features": {"std": [], "alloc": [], "default": ["std"]}},
+  {"name": "stoker", "version": "0.4.1", "source": "registry+https://github.com/rust-lang/crates.io-index", "features": {"serde": []}},
+  {"name": "serde", "version": "1.0.0", "source": "registry+https://github.com/rust-lang/crates.io-index", "features": {"std": []}}
+]}

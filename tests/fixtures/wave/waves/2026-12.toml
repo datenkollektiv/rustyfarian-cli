@@ -1,0 +1,27 @@
+# Fixture: the current wave.
+[wave]
+name = "2026-12"
+date = 2026-12-03
+status = "open"
+previous = "2026-11"
+
+[toolchain]
+esp = "1.97.0.0"
+esp-idf = "v6.1"
+
+[stack]
+esp-hal = "=1.2.2"
+embassy-futures = "0.1.2"
+rgb = "0.8"
+
+[resolve]
+one-copy = ["esp-hal", "rgb"]
+
+[family]
+pennant = "0.9"
+stoker = "0.4"
+
+[tools]
+ci = "v1"
+bench = "v0.6.0"
+cli = "v0.1.0"

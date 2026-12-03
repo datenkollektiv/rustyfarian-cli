@@ -1,0 +1,26 @@
+version = 4
+
+[[package]]
+name = "esp-hal"
+version = "1.2.2"
+
+[[package]]
+name = "old"
+version = "1.0.0"
+dependencies = ["rgb"]
+[[package]]
+name = "pennant"
+version = "0.9.3"
+
+[[package]]
+name = "rgb"
+version = "0.7.5"
+
+[[package]]
+name = "stoker"
+version = "0.4.1"
+
+[[package]]
+name = "wave-canary"
+version = "0.0.0"
+dependencies = ["old", "pennant", "stoker"]

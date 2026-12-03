@@ -34,6 +34,7 @@ One versioned Rust command gives every rustyfarian repo the same safe bench and 
   Ansible roles, `pi-provision` and `pi-upgrade` stay in `rustyfarian-bench/deploy`.
 - **Convention checking.**
   Checking a repo against the family conventions stays with rustyfarian-ci and the family-resemblance skill.
+  The one exception is the wave version gate (`wave check`, `wave canary`; ADR-012): the rules and wave files stay in rustyfarian-ci.
 - **Rewriting existing crates or tools.**
   If a proven crate or binary does the job, the tool uses it.
 
@@ -54,3 +55,4 @@ One versioned Rust command gives every rustyfarian repo the same safe bench and 
 ## Vision History
 
 - 2026-11-22 — Vision created from the rewrite seed in rustyfarian-bench: scope widened from a bench rewrite to a family tool, and narrowed to the client side, with `serve`, kiosk and provisioning staying Python; the learning goal was sharpened from "learn Rust" to "learn how to write a CLI in Rust".
+- 2026-12-03 — The "Convention checking" non-goal was narrowed: the wave version gate moved into the tool (ADR-012).
