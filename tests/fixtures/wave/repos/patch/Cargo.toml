@@ -1,0 +1,5 @@
+[workspace.metadata.rustyfarian]
+wave = "2026-12"
+
+[patch.crates-io]
+pennant = { path = "../pennant" }

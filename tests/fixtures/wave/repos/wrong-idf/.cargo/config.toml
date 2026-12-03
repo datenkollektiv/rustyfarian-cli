@@ -1,0 +1,2 @@
+[env]
+ESP_IDF_VERSION = "v5.2"

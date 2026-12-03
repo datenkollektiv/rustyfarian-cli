@@ -29,7 +29,7 @@ One versioned Rust command for the rustyfarian family's bench and host tooling: 
 - Never flash the wrong board: pick it by MAC, chip and USB VID:PID before any port is opened.
 - Keep one copy of the family glue, called from a fixed set of family just recipes.
 
-**Out of scope:** replacing just, the Pi-side `serve` and kiosk, bench host provisioning, convention checking, and rewriting existing crates.
+**Out of scope:** replacing just, the Pi-side `serve` and kiosk, bench host provisioning, convention checking (except the wave version gate, [ADR-012](docs/adr/012-wave-check.md)), and rewriting existing crates.
 
 **Host RAM disk (macOS only):** `rustyfarian-cli host ramdisk attach|detach|prune [DAYS]|mounted` manages the `/Volumes/RustBuilds` build-cache RAM disk; on other systems the first three fail and `mounted` exits 1 silently.
 
@@ -117,6 +117,17 @@ Exit codes of `submit`:
 
 Trust follows [ADR-010](docs/adr/010-bench-client-transport.md): `https://` trusts exactly the certificate in `RUSTYFARIAN_BENCH_CA`, never the OS store or public roots.
 Text from the bench host is shown with control characters as `?`; the job log drops ANSI colour and cursor sequences and keeps newlines and tabs.
+
+## Wave check
+
+A wave is the set of stack, family and tool versions every rustyfarian repo agrees on; the rules are `conventions/wave.md` in rustyfarian-ci, and the versions are its `conventions/waves/<name>.toml`.
+`wave check [--repo DIR] [--waves DIR] [--wave NAME] [--release]` compares a repo's requirements, lockfile and pins with the wave it declares.
+It reads files only: no cargo, no network, and it writes nothing.
+`wave canary [--waves DIR] [--wave NAME] [--patch CRATE=PATH]... [--keep DIR]` resolves the latest published family crates together in a scratch crate, with every feature on; when a crate resolves twice, it names who required each copy off the wave. It needs cargo and the network, and keeps its scratch crate; `--keep DIR` refuses a non-empty directory that is not an earlier scratch crate.
+The wave files come from `--waves`, else from `$RUSTYFARIAN_CI/conventions/waves`.
+
+Each finding is one line, `<ID> <fail|warn> <file>:<line>: <text>`; under `GITHUB_ACTIONS=true` it is also an `::error` or `::warning` annotation.
+Exit codes: 0 no failing finding, 1 a failing finding or a runtime error, 2 usage, no wave files or an unreadable wave file.
 
 ## Development
 

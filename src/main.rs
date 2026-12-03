@@ -16,6 +16,7 @@ mod submit;
 mod targets;
 mod toolchain;
 mod ui;
+mod wave_cmd;
 
 use std::process::ExitCode;
 
@@ -23,7 +24,7 @@ use clap::{CommandFactory as _, Parser};
 
 use cli::{
     BoardCommand, BuildOpts, BundlesCommand, Cli, Command, FleetCommand, HostCommand,
-    RamdiskCommand, TargetsCommand,
+    RamdiskCommand, TargetsCommand, WaveCommand,
 };
 
 fn main() -> ExitCode {
@@ -289,6 +290,12 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             };
             submit::run(args, &bench, repo)
         }
+        Command::Wave {
+            command: WaveCommand::Check(args),
+        } => wave_cmd::check(args, repo),
+        Command::Wave {
+            command: WaveCommand::Canary(args),
+        } => wave_cmd::canary(args),
         other => anyhow::bail!("{} is not implemented yet", other.name()),
     }
 }

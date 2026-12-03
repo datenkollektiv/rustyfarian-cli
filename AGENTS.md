@@ -8,14 +8,17 @@
 rustyfarian-cli is a host-side Rust CLI that replaces the Python bench client (`list`, `detect`, `run`, `submit`) and the glue scripts copied across rustyfarian repos.
 `list`, `detect` and `submit` are ported from the Python client; `run` is still a stub (see `docs/ROADMAP.md`).
 `VISION.md` defines scope; its non-goals (the Pi-side `serve`, kiosk, provisioning, convention checking) are binding.
+The one exception to the last is the wave version gate, `wave check` and `wave canary` (ADR-012).
 
 ## Architecture
 
 - The Python reference client lives in `../rustyfarian-bench/src/rustyfarian_bench/` (`cli.py`, `config.py`, `device.py`, `client.py`), with contract tests in `../rustyfarian-bench/tests/test_cli_contract.py`.
-- Contracts to keep: consumer-facing flags, the `bench.toml` schema with `bench.local.toml`, the `results.jsonl` format, and the `serve` HTTP API with bearer-token auth.
+- Contracts to keep: consumer-facing flags, the `bench.toml` schema with `bench.local.toml`, the `results.jsonl` format, the `serve` HTTP API with bearer-token auth, and for `wave` the wave file format, the W-IDs and the finding lines.
 - `src/lib.rs` holds `bench_config`, the port of `config.py`'s `load()`, and `paths`, a port of `Path.resolve()`; `list` is their first binary consumer.
 - `list` output is pinned to the Python client by `tests/fixtures/power/list.expected`; refresh it with `just sync-list-golden`.
 - `espflash` stays a subprocess; the tool is a client of `serve`, never the server.
+- `wave` is a port of `../rustyfarian-ci/scripts/wave-check.py`; the wave files live in `../rustyfarian-ci/conventions/waves/`.
+- `src/wave/` in the lib is pure (text in, findings out); `src/wave_cmd.rs` holds the git and cargo calls.
 
 ## Development Workflow
 

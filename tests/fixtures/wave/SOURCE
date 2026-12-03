@@ -1,0 +1,6 @@
+Hand-written fixtures for `tests/wave.rs`: a waves directory with two waves (2026-12 is current) and
+one small repo per check. They are not copied from a consumer repo: the wave file format is
+defined by rustyfarian-ci/conventions/wave.md, and `wave check` reads these as plain data.
+
+`canary/*.lock` and `canary/metadata.json` stand in for what `cargo generate-lockfile` and
+`cargo metadata` would produce; the fake `cargo` in `tests/wave.rs` copies or prints them.

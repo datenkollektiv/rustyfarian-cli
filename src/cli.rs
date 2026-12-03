@@ -11,7 +11,7 @@ use crate::flash::{Chip, Stack};
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
-    /// Consumer repo with bench/bench.toml, read by `list` [default: current directory]
+    /// Consumer repo with bench/bench.toml, read by `list`; the fallback of `wave check --repo` [default: current directory]
     #[arg(long, value_name = "DIR")]
     pub repo: Option<PathBuf>,
 }
@@ -43,7 +43,38 @@ pub enum Command {
         #[command(subcommand)]
         command: FleetCommand,
     },
+    /// Wave version gate: requirements and pins against a rustyfarian-ci wave file
+    Wave {
+        #[command(subcommand)]
+        command: WaveCommand,
+    },
 }
+
+const WAVE_CHECK_AFTER_HELP: &str = "\
+Reads files only: no cargo, no network, nothing is written (`git ls-files` lists the repo's files).
+Wave files: --waves DIR, else $RUSTYFARIAN_CI/conventions/waves. The wave is the one the root
+Cargo.toml declares in [workspace.metadata.rustyfarian] (or [package.metadata.rustyfarian]), unless
+--wave names another. Findings go to stdout; with GITHUB_ACTIONS=true each also prints an annotation.
+
+Exit codes:
+  0  no failing finding (warnings are fine)
+  1  at least one failing finding, or a runtime error (error: ...)
+  2  bad usage, no wave files, or an unreadable wave file";
+
+const WAVE_CANARY_AFTER_HELP: &str = "\
+Resolves the latest published version of every [family] crate together, in a scratch crate with
+every feature on, and runs `cargo generate-lockfile` and `cargo metadata` there (needs cargo and the
+network). Nothing is built. Fails when a one-copy crate resolves twice, or outside the wave; the
+crate that asked for a stray copy is named only when a crate resolves more than once. A completed
+run names the scratch directory in its title (it is kept); the two early stops keep a short title.
+--keep DIR inside a repo still picks up that repo's `.cargo/config.toml`. A non-empty DIR that is
+not an earlier scratch crate is refused. Wave files: --waves DIR, else $RUSTYFARIAN_CI/conventions/waves.
+
+Exit codes:
+  0  no failing finding
+  1  at least one failing finding (also: the family does not resolve), or a runtime error
+     (error: ...), such as an unknown --wave, a refused --keep or cargo not runnable
+  2  bad usage, no wave files, or an unreadable wave file";
 
 const SUBMIT_AFTER_HELP: &str = "\
 Environment:
@@ -156,6 +187,75 @@ pub struct BuildOpts {
     /// Pass -Zbuild-std=CRATES to cargo, e.g. core,alloc; needs a nightly or esp toolchain
     #[arg(long, value_name = "CRATES")]
     pub build_std: Option<String>,
+}
+
+#[derive(Subcommand)]
+pub enum WaveCommand {
+    /// Check one repo's requirements and pins against its wave
+    #[command(after_help = WAVE_CHECK_AFTER_HELP)]
+    Check(WaveCheckArgs),
+    /// Resolve the latest published family crates together and look for a second copy
+    #[command(after_help = WAVE_CANARY_AFTER_HELP)]
+    Canary(WaveCanaryArgs),
+}
+
+/// `CRATE=PATH`: split at the first `=`, both halves non-empty.
+fn patch_arg(text: &str) -> Result<(String, PathBuf), String> {
+    match text.split_once('=') {
+        Some((krate, path))
+            if !krate.is_empty()
+                && krate
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                && !path.is_empty() =>
+        {
+            Ok((krate.to_string(), PathBuf::from(path)))
+        }
+        _ => Err("expected CRATE=PATH, with CRATE of letters, digits, `_` and `-`".to_string()),
+    }
+}
+
+/// A path that is not empty: `""` would resolve to the current directory.
+fn non_empty_path(text: &str) -> Result<PathBuf, String> {
+    if text.is_empty() {
+        Err("must not be empty".to_string())
+    } else {
+        Ok(PathBuf::from(text))
+    }
+}
+
+/// The flags of `wave canary`, as the prototype's `canary` takes them.
+#[derive(clap::Args)]
+pub struct WaveCanaryArgs {
+    /// Directory of wave files [default: $RUSTYFARIAN_CI/conventions/waves]
+    #[arg(long, value_name = "DIR")]
+    pub waves: Option<PathBuf>,
+    /// Canary this wave [default: the current wave]
+    #[arg(long, value_name = "NAME")]
+    pub wave: Option<String>,
+    /// Resolve CRATE from a checkout, before publishing (repeatable)
+    #[arg(long, value_name = "CRATE=PATH", value_parser = patch_arg)]
+    pub patch: Vec<(String, PathBuf)>,
+    /// Write the scratch crate here instead of a temporary directory
+    #[arg(long, value_name = "DIR", value_parser = non_empty_path)]
+    pub keep: Option<PathBuf>,
+}
+
+/// The flags of `wave check`, as the prototype's `check` takes them.
+#[derive(clap::Args)]
+pub struct WaveCheckArgs {
+    /// Repo to check [default: the top-level --repo, else the current directory]
+    #[arg(long, value_name = "DIR")]
+    pub repo: Option<PathBuf>,
+    /// Directory of wave files [default: $RUSTYFARIAN_CI/conventions/waves]
+    #[arg(long, value_name = "DIR")]
+    pub waves: Option<PathBuf>,
+    /// Check against this wave instead of the declared one
+    #[arg(long, value_name = "NAME")]
+    pub wave: Option<String>,
+    /// Release gate: any wave other than the current one fails
+    #[arg(long)]
+    pub release: bool,
 }
 
 #[derive(Subcommand)]
@@ -625,6 +725,7 @@ impl Command {
             Command::Host { .. } => "host",
             Command::Board { .. } => "board",
             Command::Fleet { .. } => "fleet",
+            Command::Wave { .. } => "wave",
         }
     }
 }

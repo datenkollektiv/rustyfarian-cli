@@ -1,0 +1,22 @@
+# Fixture: the older wave, so that a repo can be behind the current one.
+[wave]
+name = "2026-11"
+date = 2026-11-02
+status = "closed"
+previous = ""
+
+[toolchain]
+esp = "1.96.0.0"
+esp-idf = "v6.0"
+
+[stack]
+esp-hal = "=1.2.0"
+rgb = "0.8"
+
+[family]
+pennant = "0.8"
+
+[tools]
+ci = "v1"
+bench = "v0.5.0"
+cli = "v0.1.0"

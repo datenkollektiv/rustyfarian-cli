@@ -1,0 +1,2 @@
+bench:
+    pip install git+https://github.com/datenkollektiv/rustyfarian-bench.git@v0.5.0

@@ -1,0 +1,6 @@
+[workspace.metadata.rustyfarian]
+wave = "2026-12"
+
+[dependencies]
+# wave-pin: upstream issue 12, drop with rgb 0.8.3
+rgb = "=0.8.1"
