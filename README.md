@@ -84,6 +84,13 @@ cargo install --git https://github.com/datenkollektiv/rustyfarian-cli --tag v0.1
 
 From a local checkout, `just install` installs the working tree into `~/.cargo/bin`.
 
+## Detect a board
+
+`detect` probes every candidate serial port with `espflash board-info` and prints port, chip and MAC, as the Python client does; probing resets each attached ESP.
+`detect <TARGET> [--port P] [--detect-timeout SECONDS] [--unique-board]` picks the board of a bench target by chip, by the `mac` pinned in `bench.local.toml`, or by `usb_id`/`usb_serial`, waits for it, and prints only its port, e.g. `port=$(rustyfarian-cli detect s3)`.
+It refuses several matching boards, and an explicit `--port` whose USB identity differs from the board's `usb_id`.
+Exit codes: 0 found, 1 no board, an ambiguous match or espflash missing, 2 bad config or usage.
+
 ## Remote bench
 
 `board save-image` and `submit` put a board on a remote bench host.

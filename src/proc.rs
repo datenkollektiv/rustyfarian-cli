@@ -41,18 +41,25 @@ mod tests {
     #[test]
     fn no_other_source_file_builds_a_command_by_hand() {
         let needle = ["Command", "::new("].concat();
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        for entry in std::fs::read_dir(&dir).expect("src dir") {
-            let path = entry.expect("entry").path();
-            if path.extension().is_none_or(|e| e != "rs") || path.ends_with("proc.rs") {
-                continue;
+        let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        // Subdirectories too: `src/detect/` and friends hold sources as well.
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).expect("src dir") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|e| e != "rs") || path.ends_with("src/proc.rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).expect("source");
+                assert!(
+                    !text.contains(&needle),
+                    "{} builds a process by hand; use proc::command",
+                    path.display()
+                );
             }
-            let text = std::fs::read_to_string(&path).expect("source");
-            assert!(
-                !text.contains(&needle),
-                "{} builds a process by hand; use proc::command",
-                path.display()
-            );
         }
     }
 

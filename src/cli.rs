@@ -20,8 +20,9 @@ pub struct Cli {
 pub enum Command {
     /// List the bench scenarios
     List,
-    /// Detect connected boards
-    Detect,
+    /// Probe connected boards, or pick the port of one bench board
+    #[command(after_help = DETECT_AFTER_HELP)]
+    Detect(DetectArgs),
     /// Run a job on a bench board
     Run,
     /// Build here, run the check on a remote bench host
@@ -56,6 +57,53 @@ Exit codes:
   2    bad config, a scenario the bench cannot run, or the bench refused or was unreachable
   3    with --wait: the verdict is unverified or incomplete
   130  stopped with Ctrl-C (a job already submitted keeps running on the bench host)";
+
+const DETECT_AFTER_HELP: &str = "\
+Without TARGET: probes every candidate serial port once with `espflash board-info` and prints
+one line per port. With TARGET (an example, `board/check` or a board key): finds that board by
+chip and MAC, or by USB VID:PID for boards with detect = false, and prints only its port.
+Diagnostics then go to stderr, so `port=$(rustyfarian-cli detect s3)` is safe.
+
+Exit codes:
+  0  ports listed, or the board's port printed
+  1  no candidate port, espflash not runnable, or no board chosen (error: ...)
+  2  bad bench definition, unknown target, or bad usage";
+
+/// What `--detect-timeout` takes: seconds, above zero. The messages are the Python client's.
+fn positive_seconds(text: &str) -> Result<f64, String> {
+    let seconds: f64 = text
+        .trim()
+        .parse()
+        .map_err(|_| format!("not a number: '{text}'"))?;
+    // `x > 0.0` rather than `x <= 0.0` on the failing side: NaN must be refused too.
+    if seconds > 0.0 {
+        Ok(seconds)
+    } else {
+        Err(format!("must be greater than 0: '{text}'"))
+    }
+}
+
+/// The flags of `detect`: bare it is a diagnostic, with TARGET it selects a board.
+#[derive(clap::Args)]
+pub struct DetectArgs {
+    /// Example, `board/check` or board key: print the port of that board
+    pub target: Option<String>,
+    /// Use this port for the board; checked against usb_id/usb_serial when the board has them
+    #[arg(long, value_name = "PORT", requires = "target")]
+    pub port: Option<String>,
+    /// Give up on a missing board after this long [default: wait for it]
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        value_parser = positive_seconds,
+        allow_negative_numbers = true,
+        requires = "target"
+    )]
+    pub detect_timeout: Option<f64>,
+    /// Refuse to guess between boards of the same chip; pin one with `mac`
+    #[arg(long, requires = "target")]
+    pub unique_board: bool,
+}
 
 /// The flags of `submit`, as the Python client's `submit` takes them.
 #[derive(clap::Args)]
@@ -571,7 +619,7 @@ impl Command {
     pub fn name(&self) -> &'static str {
         match self {
             Command::List => "list",
-            Command::Detect => "detect",
+            Command::Detect(_) => "detect",
             Command::Run => "run",
             Command::Submit(_) => "submit",
             Command::Host { .. } => "host",

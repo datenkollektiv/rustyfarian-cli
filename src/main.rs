@@ -3,6 +3,7 @@ mod board;
 mod bundle;
 mod bundles;
 mod cli;
+mod detect;
 mod devices;
 mod flash;
 mod fleet;
@@ -64,6 +65,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     let repo = cli.repo;
     match cli.command {
         Command::List => list::run(repo),
+        Command::Detect(args) => detect::run(args, repo),
         Command::Host {
             command: HostCommand::Target,
         } => host::print_target().map(|()| ExitCode::SUCCESS),

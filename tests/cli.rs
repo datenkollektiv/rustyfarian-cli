@@ -24,13 +24,11 @@ fn version_succeeds() {
 
 #[test]
 fn stubs_exit_1_with_message() {
-    for name in ["detect", "run"] {
-        cargo_bin_cmd!("rustyfarian-cli")
-            .arg(name)
-            .assert()
-            .code(1)
-            .stderr(format!("error: {name} is not implemented yet\n"));
-    }
+    cargo_bin_cmd!("rustyfarian-cli")
+        .arg("run")
+        .assert()
+        .code(1)
+        .stderr("error: run is not implemented yet\n");
 }
 
 #[test]

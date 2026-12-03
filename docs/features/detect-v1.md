@@ -8,17 +8,24 @@ desk-work: available
 Picks the board before any port is opened: by chip and MAC through `espflash board-info`, or by USB VID:PID and serial for `detect = false` boards.
 Contract: `../rustyfarian-bench` v0.9.0 `device.py` (`candidate_ports`, `probe`, `probe_error`, `matches`, `wait_for`, `usb_ports`, `wait_for_usb`), `runner.py` (`_device_for`, `_undetected`, `_still_fits`), `cli.py` (`_cmd_detect`, `run`'s detection flags); tests `test_device.py`, `test_cli.py`, `test_cli_contract.py`.
 
-Two parts, as in Python:
-- **`detect` command:** a diagnostic.
+Two parts:
+- **Bare `detect`:** the Python diagnostic.
   It reads no config, takes no flags, probes every candidate port once and prints a table.
-- **Board selection:** a library module used by `run` (see `run-v1.md`).
-  It matches one `bench_config::Board` and waits, skips busy ports, and honours `--port`, `--detect-timeout` and `--unique-board`.
-  In Python these three flags belong to `run`, not to `detect`.
+- **Board selection:** `src/detect/`, used by `run` (see `run-v1.md`) and exposed as `detect <TARGET> [--port] [--detect-timeout] [--unique-board]`.
+  It matches one `bench_config::Board` and waits, skips busy ports, and prints only the chosen port.
+  In Python these three flags belong to `run` only; the targeted form is a Rust addition.
 
 ## Decisions
 | Decision | Reason | Rejected Alternative |
 |----------|--------|----------------------|
-| `detect` keeps Python's surface: no flags, no positionals, table on stdout | `test_cli_contract.py` pins `"detect": set()` | New flags on the contract command |
+| Bare `detect` keeps Python's surface: no flags, table on stdout | `test_cli_contract.py` pins `"detect": set()` | New flags on the bare command |
+| `detect <TARGET>` added; the three flags require TARGET (user decision 2026-12-02) | Recipes use `$(rustyfarian-cli detect s3)`; selection is testable without flashing | Selection inside `run` only |
+| TARGET resolved by `find` (example, `board/check`, board key); several boards is a config error, exit 2 | Python's `find`; one board must be named | Picking the first board |
+| Targeted form: only the port on stdout, all `•`/`!` lines on stderr | stdout is captured by `$(…)` | Python's stdout lines in both forms |
+| Enumeration with `serialport` (MPL-2.0 exception, no libudev) | [ADR-011](../adr/011-serialport-mpl-exception.md) | `serial2` plus own IOKit/sysfs code |
+| An explicit `--port` for a `detect = false` board with `usb_id` is refused when its VID:PID or serial differs or cannot be read (user decision) | Never flash the wrong board; a divergence from Python | Using `--port` unchecked |
+| Candidates: Python's filter plus `board.rs`'s `cu.SLAB_USBtoUART` and `cu.wchusbserial` | One port list in the CLI; chip and MAC still guard the match | Two lists |
+| `SLEEP_HINT` counted across all ports, as Python | Verbatim port; harmless | Per-port counting |
 | Selection is `src/detect/` with `PortSource`, `Prober` and `Clock` traits; `select(board, …)` is pure | Every `test_device.py` case ports 1:1 on a fake clock, no hardware | Selection logic inside `run` |
 | Probe argv `espflash board-info --port P --non-interactive`, env `ESPFLASH_SKIP_UPDATE_CHECK=true`, 30 s timeout, child killed on timeout | Python's `probe`; espflash stays a subprocess (VISION) | Linking espflash as a crate |
 | espflash's exit code ignored; success means a `Chip type:` line was parsed | Python's rule; espflash exits non-zero on some good reads | Exit-code based success |
@@ -30,8 +37,9 @@ Two parts, as in Python:
 | `guard = unique && board.mac.is_none() && port.is_none()` | A pinned MAC or an explicit `--port` disables the uniqueness rule | Uniqueness always on |
 | USB match (`detect = false` + `usb_id`): exact VID:PID, plus exact case-sensitive `usb_serial`; more than one match fails at once, zero waits | `wait_for_usb`; never guess between ports | Picking the first |
 | Messages kept verbatim, `{timeout:g}` included (`1.0` → `1`, `2.5` → `2.5`) | Consumers and agents read them; tests assert substrings | Rewording |
-| Diagnostics stay `• `/`! ` lines on stdout via `ui.rs` | `ui.rs` and `list` already mirror Python's stdout | stderr (see open question) |
-| `detect` exits 0 with ports listed (even all `?`), 1 for no candidate port or espflash missing | `_cmd_detect` | 2 for a missing tool |
+| Bare `detect`: diagnostics stay `• `/`! ` lines on stdout via `ui.rs` | `ui.rs` and `list` already mirror Python's stdout | stderr |
+| Bare `detect` exits 0 with ports listed (even all `?`), 1 for no candidate port or espflash missing | `_cmd_detect` | 2 for a missing tool |
+| `detect <TARGET>` exits 0 with the port, 1 for a detection error (`error: …`), 2 for config or usage | Same classes as `run` and `list` | Python's `run` row-and-summary output |
 
 ## Constraints
 - Never pick a board on zero or several matches (AGENTS.md); the ambiguity and `PortRequired` messages name the fix (`mac` in `bench/bench.local.toml`, `usb_serial`, `--port`).
@@ -45,6 +53,15 @@ Two parts, as in Python:
 - No test touches hardware: unit tests use the traits; CLI tests use a fake `espflash` on `PATH` (the `tests/cli.rs` pattern) and `RUSTYFARIAN_DEV_DIR` for ports.
 - The release builds are static musl (ADR-009): port enumeration must not need libudev.
 
+## Divergences from Python
+- `detect <TARGET>` and its three flags do not exist in Python.
+- An explicit `--port` for a board with `usb_id` is checked against its USB identity.
+  - A symlink such as `/dev/serial/by-id/…` is resolved before the check.
+- A failed port enumeration warns `cannot list serial ports (…)` once, then counts as no ports; pyserial stays silent.
+- `--port ""` counts as no port; Python's `_undetected` would use the empty string.
+- In the targeted form, a config error is `! <msg>` on stderr (exit 2), and a detection error is `error: <msg>` on stderr (exit 1).
+- A target used by several boards is refused: `'x' is used by several boards (a, b); name one board instead`.
+
 ## Not ported
 - `probe_port.py` and `boards --probe`: server-side probes run by `serve` (non-goal).
 - `serve`'s 30 s `DETECT_TIMEOUT`: the bench host's default, not the client's.
@@ -53,27 +70,21 @@ Two parts, as in Python:
 - Windows port names: POSIX only, as in Python.
 
 ## Open Questions
-- [ ] **Port enumeration crate.**
-  - `serialport` gives VID, PID and serial, but is MPL-2.0 (to verify), which `deny.toml` does not allow.
-  - The options are a licence exception (via an ADR), or `serial2` (BSD-2-Clause OR Apache-2.0) for I/O plus our own sysfs/IOKit enumeration.
-  - Recommendation: the exception, since it is less own code; also check that `default-features = false` drops libudev.
-- [ ] **`detect BOARD` extension.** Add an optional `detect <TARGET> [--port] [--detect-timeout] [--unique-board]` that runs the selection and prints only the chosen port?
-  - It is useful to recipes and to test selection without flashing, but it widens the contract.
-  - Recommendation: yes, as an addition that leaves bare `detect` unchanged.
-- [ ] **Verify an explicit `--port`.** Python uses `--port` unchecked for `detect = false` boards.
-  - Should Rust refuse a `--port` whose VID:PID differs from the board's `usb_id`?
-  - Recommendation: yes, because it serves "never flash the wrong board"; it is a divergence.
-- [ ] **Candidate filter.** `board.rs` also accepts `cu.SLAB_USBtoUART` and `cu.wchusbserial`, which Python's filter misses unless the VID is known.
-  - Unify on the union? Chip and MAC still guard the match.
-- [ ] **Stream.** Keep Python's stdout diagnostics, or move `!`/`•` lines to stderr so stdout carries only the table (and `--json`, step 4)?
-- [ ] **Sleep hint.** `misses` is counted across all ports, so two silent probes on different ports trigger `SLEEP_HINT`. Port the quirk verbatim?
+- [x] Port enumeration crate: `serialport` 4.10 is MPL-2.0 (checked on crates.io); allowed by exception, ADR-011.
+- [x] `detect <TARGET>`: added; bare `detect` unchanged.
+- [x] Explicit `--port`: checked against `usb_id`/`usb_serial`, refused on mismatch.
+- [x] Candidate filter: the union.
+- [x] Stream: stdout as Python for bare `detect`; stderr for diagnostics in the targeted form.
+- [x] Sleep hint: ported verbatim.
 
 ## State
-- [ ] Design approved
-- [ ] Core implementation
-- [ ] Tests passing
-- [ ] Documentation updated
+- [x] Design approved
+- [x] Core implementation
+- [x] Tests passing
+- [x] Documentation updated
 - [ ] Hardware pass: a C3 and an S3 attached, one busy, one `detect = false` board by `usb_id`
 
 ## Session Log
 - 2026-12-01 — Feature doc created from rustyfarian-bench v0.9.0 `device.py` and its tests
+- 2026-12-02 — Design approved: `detect <TARGET>`, `--port` USB check, `serialport` by exception (ADR-011)
+- 2026-12-03 — Implemented; review fixes (MAC parse as `re.search`, enumeration warning, symlinked `--port`); 929 tests green; hardware pass open

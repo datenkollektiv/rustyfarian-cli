@@ -6,7 +6,7 @@
 ## Project Overview
 
 rustyfarian-cli is a host-side Rust CLI that replaces the Python bench client (`list`, `detect`, `run`, `submit`) and the glue scripts copied across rustyfarian repos.
-`list` and `submit` are ported from the Python client; `detect` and `run` are still stubs (see `docs/ROADMAP.md`).
+`list`, `detect` and `submit` are ported from the Python client; `run` is still a stub (see `docs/ROADMAP.md`).
 `VISION.md` defines scope; its non-goals (the Pi-side `serve`, kiosk, provisioning, convention checking) are binding.
 
 ## Architecture
