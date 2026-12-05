@@ -516,6 +516,46 @@ pub enum FleetCommand {
         #[arg(long, value_name = "URL")]
         mgmt_url: Option<String>,
     },
+    /// List a device's actions, or one action's status history, read-only
+    ///
+    /// Without --action: `GET /rest/v1/targets/<DEVICE>/actions`, a table with ID, STATUS,
+    /// CODE (the closing code, as `fleet devices --details` reads it), CREATED and MODIFIED,
+    /// sorted by action id, highest first (rows whose id is not a number follow, in server
+    /// order). With --action ID: `GET /rest/v1/targets/<DEVICE>/actions/<ID>/status`, a table
+    /// with ID, TYPE, CODE (blank when the entry has none), REPORTED and MESSAGES, the status
+    /// entries in server order. The messages are shown as text, escaped, and joined by `; `.
+    /// A message over 200 characters is cut to at most 200 in the table, never in --json.
+    ///
+    /// Both lists are read page by page (100 entries each; only offset and limit are sent).
+    /// The list is refused, not cut, after 20 pages: that is an error (exit 1) with nothing on
+    /// stdout. HTTP 204 is an empty list: the header row only, exit 0. An unknown device, or
+    /// with --action an unknown action, is an error (exit 1) that names it; a device id or an
+    /// action id that is not valid is a usage error (exit 2) before anything is asked or
+    /// connected.
+    ///
+    /// With --json the server's document is re-serialised and printed as one JSON document: the
+    /// first page's keys (sorted, as in `fleet devices --json`), the pages joined into one
+    /// "content" in server order, "size" recounted, every field kept, terminal-unsafe
+    /// characters escaped. Without any entry it is
+    /// `{"content":[],"size":0,"total":0}`.
+    ///
+    /// Exit codes, URL, credentials and FLEET_ROOT_CERT are as for `fleet devices`
+    /// (3 backend not reachable, 4 credentials rejected, 1 anything else). Only the table or
+    /// the document goes to stdout; failures go to stderr.
+    Actions {
+        /// The device (controller) id: ASCII letters, digits and . _ - : @
+        #[arg(value_name = "DEVICE", value_parser = device_id_arg)]
+        device: String,
+        /// Show this action's status entries instead of the device's actions (digits only)
+        #[arg(long, value_name = "ID", value_parser = action_id_arg)]
+        action: Option<u64>,
+        /// Print the server's document as JSON instead of a table
+        #[arg(long)]
+        json: bool,
+        /// Management API base URL [default: $FLEET_MGMT_URL, else https://127.0.0.1:8081]
+        #[arg(long, value_name = "URL")]
+        mgmt_url: Option<String>,
+    },
     /// Enrol a device on the fleet backend, or issue it a new token
     ///
     /// `create` and `rotate` show a device token, once, on stdout, and only when stdout is a
@@ -665,6 +705,22 @@ fn bundle_id(s: &str) -> Result<u64, String> {
         .map_err(|_| "the bundle id is too large".to_string())
 }
 
+/// A device id as `fleet next-version` accepts it; a value parser, so a bad one is a usage
+/// error (exit 2) before any prompt or connection.
+fn device_id_arg(s: &str) -> Result<String, String> {
+    crate::fleet::validate_device_id(s)?;
+    Ok(s.to_string())
+}
+
+/// Decimal digits only, like `bundle_id`; leading zeros are accepted and normalised (`007` is 7).
+fn action_id_arg(s: &str) -> Result<u64, String> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("the action id is digits only".to_string());
+    }
+    s.parse()
+        .map_err(|_| "the action id is too large".to_string())
+}
+
 /// The flash sizes `espflash` knows; a value parser, so a typo is a usage error before any work.
 const FLASH_SIZES: [&str; 10] = [
     "256kb", "512kb", "1mb", "2mb", "4mb", "8mb", "16mb", "32mb", "64mb", "128mb",
@@ -775,6 +831,67 @@ mod tests {
             assert!(watch(&["--watch", bad]).is_err(), "{bad}");
         }
         assert!(watch(&["--watch"]).is_err());
+    }
+
+    fn actions(args: &[&str]) -> Result<(String, Option<u64>, bool), clap::error::ErrorKind> {
+        let mut full = vec!["rustyfarian-cli", "fleet", "actions"];
+        full.extend_from_slice(args);
+        match Cli::try_parse_from(full).map(|c| c.command) {
+            Ok(Command::Fleet {
+                command:
+                    FleetCommand::Actions {
+                        device,
+                        action,
+                        json,
+                        ..
+                    },
+            }) => Ok((device, action, json)),
+            Ok(_) => unreachable!("fleet actions parses to Actions"),
+            Err(e) => Err(e.kind()),
+        }
+    }
+
+    #[test]
+    fn fleet_actions_takes_a_valid_device_and_an_optional_digits_only_action() {
+        assert_eq!(actions(&["dev-a1"]), Ok(("dev-a1".into(), None, false)));
+        assert_eq!(
+            actions(&["urn:x@y", "--action", "5", "--json"]),
+            Ok(("urn:x@y".into(), Some(5), true))
+        );
+        // Leading zeros are accepted and normalised.
+        assert_eq!(
+            actions(&["d", "--action", "007"]),
+            Ok(("d".into(), Some(7), false))
+        );
+        for bad in ["", "-1", "+1", "1.5", "x", "1 ", "99999999999999999999999"] {
+            assert!(actions(&["d", "--action", bad]).is_err(), "{bad:?}");
+        }
+        for bad in ["", "-x", "a/b", "a b", "a?b", "..", "a%2fb"] {
+            assert!(actions(&[bad]).is_err(), "{bad:?}");
+        }
+        assert!(actions(&[]).is_err());
+        assert!(actions(&["a", "b"]).is_err());
+    }
+
+    #[test]
+    fn the_id_parsers_say_what_is_wrong() {
+        assert_eq!(action_id_arg("0012"), Ok(12));
+        assert!(
+            action_id_arg("x")
+                .expect_err("digits")
+                .contains("digits only")
+        );
+        assert!(
+            action_id_arg("99999999999999999999")
+                .expect_err("large")
+                .contains("too large")
+        );
+        assert_eq!(device_id_arg("dev-a1").as_deref(), Ok("dev-a1"));
+        assert!(
+            device_id_arg("a b")
+                .expect_err("space")
+                .contains("device id")
+        );
     }
 
     fn ramdisk(args: &[&str]) -> Result<RamdiskCommand, clap::error::ErrorKind> {

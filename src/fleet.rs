@@ -735,6 +735,15 @@ pub(crate) struct Page<T> {
     pub items: Vec<T>,
 }
 
+/// What a page's HTTP status means to `Client::paged_with`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PageStatus {
+    /// Go on: `check_status` decides, as for any page.
+    Check,
+    /// The list is empty (a 204). Honoured on the first page only.
+    Empty,
+}
+
 impl Client {
     fn new(base: MgmtUrl, creds: &Credentials, root: PrivateRoot) -> Client {
         Client {
@@ -827,6 +836,20 @@ impl Client {
         &self,
         resource: &str,
         noun: (&str, &str),
+        parse: impl FnMut(&str) -> Result<Page<T>, String>,
+    ) -> Result<(Vec<T>, Option<String>), FleetError> {
+        self.paged_with(resource, noun, MAX_PAGES, |_| Ok(PageStatus::Check), parse)
+    }
+
+    /// The paging loop of `paged_dated` with the page cap as a parameter and a status hook.
+    /// `on_status` sees each page's HTTP status before `check_status` does, so a caller can map
+    /// a status to its own error (404) or end the list as empty (204, `PageStatus::Empty`).
+    pub(crate) fn paged_with<T>(
+        &self,
+        resource: &str,
+        noun: (&str, &str),
+        max_pages: usize,
+        mut on_status: impl FnMut(u16) -> Result<PageStatus, FleetError>,
         mut parse: impl FnMut(&str) -> Result<Page<T>, String>,
     ) -> Result<(Vec<T>, Option<String>), FleetError> {
         let (singular, plural) = noun;
@@ -834,11 +857,16 @@ impl Client {
         let mut date = None;
         let mut offset = 0usize;
         let mut previous_first: Option<Value> = None;
-        for page_no in 0..MAX_PAGES {
+        for page_no in 0..max_pages {
             let path = format!("{resource}?offset={offset}&limit={PAGE_LIMIT}");
             let (status, body, page_date) = self.get_dated(&path)?;
             if page_no == 0 {
                 date = page_date;
+            }
+            // Only the first page can say "empty": later, entries are still owed, and ending
+            // here would pass a cut list off as complete, so `check_status` refuses it.
+            if on_status(status)? == PageStatus::Empty && page_no == 0 {
+                return Ok((items, date));
             }
             self.check_status(&path, status)?;
             let page = parse(&body).map_err(|e| FleetError::Request(format!("GET {path}: {e}")))?;
@@ -867,7 +895,7 @@ impl Client {
             }
         }
         Err(FleetError::Request(format!(
-            "GET {resource}: no end of the list after {MAX_PAGES} pages ({offset} {plural} read, up to {PAGE_LIMIT} per page); refusing to page further"
+            "GET {resource}: no end of the list after {max_pages} pages ({offset} {plural} read, up to {PAGE_LIMIT} per page); refusing to page further"
         )))
     }
 

@@ -16,9 +16,11 @@ The backend's wire types live in a private, local-only crate, which a public cra
   - `fleet targets create`, `fleet targets rotate`;
   - `fleet assign`.
   They keep the operator CLI's behaviour, with the decisions in `docs/features/fleet-operator-commands-v1.md`.
+  - `fleet actions` (added 2026-12-05) is new, not ported; its decisions are in `docs/features/fleet-actions-v1.md`.
 - **Routes:**
   - `devices --json`, `bundles`, `push` and `delete` may use the backend's own `/rest/v1/fleet/*` routes.
   - `targets` and `assign` use the standard target and distribution-set routes.
+  - `actions` uses the standard target action routes only: `targets/{id}/actions` and `targets/{id}/actions/{aid}/status`.
   - `assign` makes one extra read, `GET /rest/v1/fleet/bundles` (with `deleted=true` when given a bundle id), because the chip, the bound target and `--confirm` need the bundle row, which standard routes do not carry.
   - The `fleet devices` table, `--details`, `next-version` and `bundle` keep standard routes only.
   - A per-command route allow-list test guards both rules.
