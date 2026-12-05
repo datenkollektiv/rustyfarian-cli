@@ -1,16 +1,17 @@
 # Claude Code setup stays local, as in the sibling repos; AGENTS.md is the tracked guide for AI tools.
 .claude/
 CLAUDE.md
-# Staged agent packs from the agents-toolbox; reviewed, never committed.
-review-queue/
+# Local records, never committed: the agents-toolbox staging queue and its archive, skill and runbook records,
+# release pre-flight/plan/record, and feature-request drafts to other repos (never linked from tracked docs).
+/var/
+# Secrets, SOPS config and .envrc — local by default
+shared-secrets/
+.sops.yaml
+.envrc
 # Project-local scratch files.
 tmp/
-# Release pre-flight, plan and record: internal, kept local as in the sibling repos.
-release/
 # Project memory — kept private on purpose (not committed).
 memory/
-# Feature requests to other repos: transient drafts, never committed and never linked from tracked docs.
-docs/feature-requests/
 
 
 # Added by cargo

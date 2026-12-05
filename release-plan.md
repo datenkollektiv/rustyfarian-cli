@@ -29,7 +29,7 @@ Before finalizing the changelog:
 - [ ] `CHANGELOG.md` has content for the release.
 - [ ] Version consistent across the files listed under Version Bump.
 - [ ] Leak scan of the tree: no internal names, credentials, real MACs or personal paths.
-- [ ] `review-queue/` holds no unanswered bug report against this release.
+- [ ] `var/review-queue/` holds no unanswered bug report against this release.
 
 After pushing the release commit, before tagging:
 
@@ -105,7 +105,7 @@ If the tag must go before anyone installed it:
 
 ## Release Record Location
 
-Each release produces files in `release/`, which is gitignored and kept for internal use only:
+Each release produces files in `var/release/`, which is gitignored and kept for internal use only:
 
 1. `YYYY-MM-DD-<version>-preflight.md` — pre-flight assessment
 2. `YYYY-MM-DD-<version>-plan.md` — ordered execution plan
