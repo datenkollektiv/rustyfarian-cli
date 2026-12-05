@@ -217,6 +217,16 @@ fn fetch_details(client: &Client, id: &str) -> Result<Option<Details>, FleetErro
     }))
 }
 
+/// The status code of an action: `fleetClosingCode` when that key is present (an integer is
+/// shown; `null` or any other type shows none, since the server has spoken and `lastStatusCode`
+/// may be stale), else `lastStatusCode` when it is an integer.
+pub(crate) fn closing_code(action: &Value) -> Option<i64> {
+    match action.get(F_CLOSING_CODE) {
+        Some(closing) => closing.as_i64(),
+        None => action["lastStatusCode"].as_i64(),
+    }
+}
+
 /// `<id> <status>` and, when the action carries one, a status code: `3 finished 200`.
 /// The code is `fleetClosingCode` when that key is present (an integer is shown; `null` or any
 /// other type shows none, since the server has spoken and `lastStatusCode` may be stale), else
@@ -231,11 +241,7 @@ fn action_text(action: &Value) -> Option<String> {
     let mut text = id
         .map(|i| format!("{i} {status}"))
         .unwrap_or_else(|| status.to_string());
-    let code = match action.get(F_CLOSING_CODE) {
-        Some(closing) => closing.as_i64(),
-        None => action["lastStatusCode"].as_i64(),
-    };
-    if let Some(code) = code {
+    if let Some(code) = closing_code(action) {
         text.push_str(&format!(" {code}"));
     }
     Some(text)
@@ -298,7 +304,7 @@ fn parse_http_date(s: &str) -> Option<i64> {
 }
 
 /// Epoch milliseconds as `YYYY-MM-DDTHH:MM:SSZ`; absent, null or `<= 0` is `-`.
-fn format_utc(ms: Option<i64>) -> String {
+pub(crate) fn format_utc(ms: Option<i64>) -> String {
     let Some(ms) = ms.filter(|m| *m > 0) else {
         return EMPTY.to_string();
     };

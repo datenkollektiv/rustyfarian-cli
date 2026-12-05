@@ -314,10 +314,12 @@ fn paths(fake: &TlsFake) -> Vec<String> {
 
 #[test]
 fn the_older_commands_use_standard_hawkbit_routes_only() {
-    let commands: [&[&str]; 3] = [
+    let commands: [&[&str]; 5] = [
         &["next-version", "idf_c3_watchtower_spiel"],
         &["devices"],
         &["devices", "--details"],
+        &["actions", "dev-a1"],
+        &["actions", "dev-a1", "--action", "5"],
     ];
     for args in commands {
         let fake = standard_only_backend();

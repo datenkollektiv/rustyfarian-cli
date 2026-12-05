@@ -1,3 +1,4 @@
+mod actions;
 mod bench_http;
 mod board;
 mod bundle;
@@ -176,6 +177,20 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             mgmt_url,
             watch,
             details,
+        }),
+        Command::Fleet {
+            command:
+                FleetCommand::Actions {
+                    device,
+                    action,
+                    json,
+                    mgmt_url,
+                },
+        } => actions::actions(actions::ActionsArgs {
+            device,
+            action,
+            json,
+            mgmt_url,
         }),
         Command::Fleet {
             command:

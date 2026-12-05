@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `wave check`: checks a repo's requirements and pins against its declared wave (W01–W04, W06–W11), ported from `rustyfarian-ci/scripts/wave-check.py` (ADR-012)
 - `wave canary`: resolves the published family crates together and reports copies off the wave (W13)
 - `semver` dependency for requirement parsing (ADR-012)
+- `fleet actions`: a device's actions as a table or JSON, and one action's status history with `--action`
 
 ## [0.1.0] - 2026-11-30
 
