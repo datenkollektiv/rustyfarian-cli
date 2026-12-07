@@ -12,7 +12,7 @@ publish = false
 anyhow = "1"
 base64 = "0.23"
 clap = { version = "4", features = ["derive"] }
-fancy-regex = "0.20"
+fancy-regex = "0.21"
 indexmap = "2"
 percent-encoding = "2"
 rpassword = "7"
