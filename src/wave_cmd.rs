@@ -13,7 +13,8 @@ use std::process::{ExitCode, Output};
 use anyhow::Context;
 use rustyfarian_cli::paths;
 use rustyfarian_cli::wave::canary::{
-    SCRATCH_NAME, family_features, is_scratch_manifest, judge_lock, scratch_manifest,
+    PatchProof, SCRATCH_NAME, family_features, is_scratch_manifest, judge_lock, local_packages,
+    scratch_manifest,
 };
 use rustyfarian_cli::wave::manifest::{check_manifest, root_info};
 use rustyfarian_cli::wave::{Finding, Report, Wave, Waves, load_waves, lock::check_lock, pins};
@@ -138,6 +139,17 @@ pub fn check(args: WaveCheckArgs, top_repo: Option<PathBuf>) -> anyhow::Result<E
 /// lockfile (W13). Two passes: the first finds the versions, the second turns on every feature of
 /// every family crate, because a lockfile leaves out optional dependencies nobody enabled.
 pub fn canary(args: WaveCanaryArgs) -> anyhow::Result<ExitCode> {
+    // A usage error, so it comes before any wave file is read.
+    let mut patches = BTreeMap::new();
+    for (krate, path) in args.patch {
+        let abs = paths::resolve(&path).context("cannot determine the current directory")?;
+        // Two paths for one crate cannot both be patched in; the later one would silently win.
+        if patches.insert(krate.clone(), abs).is_some() {
+            eprintln!("error: --patch {krate} is given twice");
+            return Ok(ExitCode::from(EXIT_CONFIG));
+        }
+    }
+
     let (dir, waves) = match open_waves(args.waves) {
         Ok(opened) => opened,
         Err(code) => return Ok(code),
@@ -152,12 +164,6 @@ pub fn canary(args: WaveCanaryArgs) -> anyhow::Result<ExitCode> {
     if let Err(e) = wave.validate() {
         eprintln!("error: {e}");
         return Ok(ExitCode::from(EXIT_CONFIG));
-    }
-
-    let mut patches = BTreeMap::new();
-    for (krate, path) in args.patch {
-        let abs = paths::resolve(&path).context("cannot determine the current directory")?;
-        patches.insert(krate, abs);
     }
 
     // The scratch directory is kept either way: the title names it, as the prototype's does.
@@ -264,7 +270,30 @@ fn resolve_family(
 
     let text = std::fs::read_to_string(&lock)
         .with_context(|| format!("cannot read {}", lock.display()))?;
-    let found = judge_lock(&text, wave).map_err(|e| anyhow::anyhow!("{}: {e}", lock.display()))?;
+    // With `--patch`, a fourth call: which package cargo took, not just that one is a path package.
+    let local = if patches.is_empty() {
+        None
+    } else {
+        let meta = cargo(
+            &scratch,
+            &["metadata", "--format-version", "1", "--locked"],
+            &manifest,
+        )?;
+        if !meta.status.success() {
+            let text = format!("cargo metadata failed:\n{}", stderr_of(&meta));
+            report.push(Finding::fail_block("W13", SCRATCH_NAME, text));
+            return emit(&report, &stopped);
+        }
+        let json = String::from_utf8_lossy(&meta.stdout);
+        Some(local_packages(&json).map_err(|e| anyhow::anyhow!(e))?)
+    };
+    let canonicalize = |p: &Path| std::fs::canonicalize(p).map_err(|e| e.to_string());
+    let proof = local.as_deref().map(|local| PatchProof {
+        local,
+        canonicalize: &canonicalize,
+    });
+    let found = judge_lock(&text, wave, patches, proof.as_ref())
+        .map_err(|e| anyhow::anyhow!("{}: {e}", lock.display()))?;
     report.extend(found);
     let title = format!(
         "wave canary: {name}, {} family crates, lockfile in {}",
@@ -275,7 +304,9 @@ fn resolve_family(
 }
 
 /// Run `cargo <args> --manifest-path <manifest>` with the scratch directory as working directory,
-/// so no repo's `.cargo/config.toml` or toolchain file reaches the resolve (ADR-012).
+/// so the calling repo's `.cargo/config.toml` and toolchain file do not reach the resolve (ADR-012).
+/// Cargo still reads `$CARGO_HOME/config.toml` and every `.cargo/config.toml` above the scratch
+/// directory, so a `--keep DIR` inside a repo gets that repo's.
 fn cargo(scratch: &Path, args: &[&str], manifest: &Path) -> anyhow::Result<Output> {
     proc::command("cargo")
         .args(args)

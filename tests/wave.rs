@@ -343,6 +343,8 @@ fn nested_manifests_get_their_own_paths_and_the_walk_skips_target() {
 
 /// Logs `cwd|args` per start; `metadata` prints FAKE_CARGO_METADATA; `generate-lockfile` copies
 /// FAKE_CARGO_LOCK next to the manifest. FAKE_CARGO_EXIT / FAKE_CARGO_META_EXIT make them fail.
+/// From the second `metadata` start on (the final one, run with `--patch`), FAKE_CARGO_METADATA_FINAL
+/// is printed instead when set, and FAKE_CARGO_FINAL_META_EXIT makes it fail.
 const FAKE_CARGO: &str = "#!/bin/sh
 echo \"$(pwd -P)|$*\" >> \"$FAKE_CARGO_LOG\"
 sub=$1
@@ -353,6 +355,11 @@ while [ $# -gt 0 ]; do
 done
 case \"$sub\" in
   metadata)
+    calls=$(grep -c '|metadata ' \"$FAKE_CARGO_LOG\")
+    if [ \"$calls\" -ge 2 ]; then
+      [ -n \"$FAKE_CARGO_FINAL_META_EXIT\" ] && { echo 'final metadata boom' >&2; exit \"$FAKE_CARGO_FINAL_META_EXIT\"; }
+      [ -n \"$FAKE_CARGO_METADATA_FINAL\" ] && { cat \"$FAKE_CARGO_METADATA_FINAL\"; exit 0; }
+    fi
     [ -n \"$FAKE_CARGO_META_EXIT\" ] && { echo 'metadata boom' >&2; exit \"$FAKE_CARGO_META_EXIT\"; }
     cat \"$FAKE_CARGO_METADATA\"
     ;;
@@ -422,6 +429,34 @@ impl Canary {
             .lines()
             .map(str::to_string)
             .collect()
+    }
+
+    /// A JSON file for the final `cargo metadata`: one path package per `(name, version, manifest)`.
+    fn final_metadata(&self, label: &str, packages: &[(&str, &str, &str)]) -> PathBuf {
+        let list: Vec<String> = packages
+            .iter()
+            .map(|(name, version, manifest)| {
+                format!(
+                    "{{\"name\": \"{name}\", \"version\": \"{version}\", \"source\": null, \"manifest_path\": \"{manifest}\"}}"
+                )
+            })
+            .collect();
+        let file = self.root.join(format!("final-{label}.json"));
+        fs::write(&file, format!("{{\"packages\": [{}]}}", list.join(","))).expect("metadata");
+        file
+    }
+
+    /// Final metadata that says every `(name, version, checkout dir)` was taken from its checkout.
+    fn metadata_for_checkouts(&self, label: &str, checkouts: &[(&str, &str, &str)]) -> PathBuf {
+        let packages: Vec<(&str, &str, String)> = checkouts
+            .iter()
+            .map(|(n, v, dir)| (*n, *v, format!("{dir}/Cargo.toml")))
+            .collect();
+        let refs: Vec<(&str, &str, &str)> = packages
+            .iter()
+            .map(|(n, v, m)| (*n, *v, m.as_str()))
+            .collect();
+        self.final_metadata(label, &refs)
     }
 
     fn title(&self) -> String {
@@ -534,19 +569,203 @@ fn the_second_manifest_carries_the_features_and_the_patches() {
     let rig = Canary::new("manifest");
     let checkout = rig.root.join("pennant checkout");
     fs::create_dir_all(&checkout).expect("checkout");
+    fs::write(checkout.join("Cargo.toml"), "").expect("manifest");
+    let canonical = fs::canonicalize(&checkout).expect("canonical");
+    let metadata = rig.metadata_for_checkouts(
+        "manifest",
+        &[("pennant", "0.9.4", canonical.to_str().expect("utf8"))],
+    );
     let patch = format!("pennant={}", checkout.display());
-    rig.cmd("ok.lock", &["--patch", &patch]).assert().success();
+    rig.cmd("patch-used.lock", &["--patch", &patch])
+        .env("FAKE_CARGO_METADATA_FINAL", &metadata)
+        .assert()
+        .success();
     let want = format!(
         "[package]\nname = \"wave-canary\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n\
          [dependencies]\npennant = {{ version = \"*\", features = [\"alloc\", \"default\", \"std\"] }}\n\
          stoker = {{ version = \"*\", features = [\"serde\"] }}\n\n\
-         [patch.crates-io]\npennant = {{ path = \"{}\" }}\n",
+         [patch.crates-io]\npennant = {{ path = \"{}\" }}\n\n[workspace]\n",
         fs::canonicalize(&checkout).expect("canonical").display()
     );
     assert_eq!(
         fs::read_to_string(rig.keep.join("Cargo.toml")).expect("manifest"),
         want
     );
+}
+
+/// A checkout directory for `--patch CRATE=<dir>`, as its canonical path.
+fn checkout(rig: &Canary, name: &str) -> String {
+    let dir = rig.root.join(name);
+    fs::create_dir_all(&dir).expect("checkout");
+    fs::write(dir.join("Cargo.toml"), "").expect("manifest");
+    fs::canonicalize(&dir)
+        .expect("canonical")
+        .display()
+        .to_string()
+}
+
+#[test]
+fn a_pre_release_patch_that_cargo_skips_fails_naming_the_crate_and_the_path() {
+    let rig = Canary::new("patch-unused");
+    let dir = checkout(&rig, "pennant-rc");
+    rig.cmd("patch-unused.lock", &["--patch", &format!("pennant={dir}")])
+        .assert()
+        .code(1)
+        .stdout(format!(
+            "{}\n  W13 fail pennant: --patch {dir} was not used: cargo resolved 0.9.3 from the registry, \
+             not the checkout (0.9.4-rc.1); the scratch requirement \"*\" does not select a pre-release, \
+             so a pre-release checkout cannot be canaried\n  1 failed, 0 warnings\n",
+            rig.title()
+        ));
+}
+
+#[test]
+fn a_patch_that_cargo_uses_passes() {
+    let rig = Canary::new("patch-used");
+    let dir = checkout(&rig, "pennant-new");
+    let metadata = rig.metadata_for_checkouts("used", &[("pennant", "0.9.4", &dir)]);
+    rig.cmd("patch-used.lock", &["--patch", &format!("pennant={dir}")])
+        .env("FAKE_CARGO_METADATA_FINAL", &metadata)
+        .assert()
+        .success()
+        .stdout(format!("{}\n  0 failed, 0 warnings\n", rig.title()));
+    // With `--patch` a fourth call judges exactly the lockfile just written.
+    let log = rig.log();
+    assert_eq!(log.len(), 4, "{log:?}");
+    let scratch = fs::canonicalize(&rig.keep).expect("scratch");
+    assert_eq!(
+        log[3],
+        format!(
+            "{}|metadata --format-version 1 --locked --manifest-path {}",
+            scratch.display(),
+            scratch.join("Cargo.toml").display()
+        )
+    );
+}
+
+#[test]
+fn a_patch_resolved_from_another_checkout_fails_naming_both_directories() {
+    let rig = Canary::new("patch-elsewhere");
+    let dir = checkout(&rig, "pennant-one");
+    let other = checkout(&rig, "pennant-two");
+    let metadata = rig.metadata_for_checkouts("elsewhere", &[("pennant", "0.9.5", &other)]);
+    rig.cmd("patch-used.lock", &["--patch", &format!("pennant={dir}")])
+        .env("FAKE_CARGO_METADATA_FINAL", &metadata)
+        .assert()
+        .code(1)
+        .stdout(format!(
+            "{}\n  W13 fail pennant: --patch {dir} was not used: cargo resolved pennant 0.9.5 from {other}, not the checkout\n  1 failed, 0 warnings\n",
+            rig.title()
+        ));
+}
+
+#[test]
+fn a_patch_missing_from_the_final_metadata_fails() {
+    let rig = Canary::new("patch-no-path-package");
+    let dir = checkout(&rig, "pennant-one");
+    let metadata = rig.final_metadata("none", &[]);
+    rig.cmd("patch-used.lock", &["--patch", &format!("pennant={dir}")])
+        .env("FAKE_CARGO_METADATA_FINAL", &metadata)
+        .assert()
+        .code(1)
+        .stdout(format!(
+            "{}\n  W13 fail pennant: --patch {dir} was not used: cargo metadata lists no path package pennant\n  1 failed, 0 warnings\n",
+            rig.title()
+        ));
+}
+
+#[test]
+fn a_failing_final_metadata_call_is_a_finding_and_bad_json_is_an_error() {
+    let rig = Canary::new("patch-final-fails");
+    let dir = checkout(&rig, "pennant-one");
+    let patch = format!("pennant={dir}");
+    rig.cmd("patch-used.lock", &["--patch", &patch])
+        .env("FAKE_CARGO_FINAL_META_EXIT", "1")
+        .assert()
+        .code(1)
+        .stdout(
+            "wave canary: 2026-12\n  W13 fail wave-canary: cargo metadata failed:\n    final metadata boom\n  1 failed, 0 warnings\n",
+        );
+    assert_eq!(rig.log().len(), 4);
+
+    let bad = rig.root.join("bad.json");
+    fs::write(&bad, "{").expect("json");
+    let rig = Canary::new("patch-final-bad-json");
+    let dir = checkout(&rig, "pennant-one");
+    rig.cmd("patch-used.lock", &["--patch", &format!("pennant={dir}")])
+        .env("FAKE_CARGO_METADATA_FINAL", &bad)
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(predicate::str::starts_with(
+            "error: cannot parse `cargo metadata` output",
+        ));
+}
+
+#[test]
+fn a_family_crate_from_a_git_source_without_a_patch_fails() {
+    let rig = Canary::new("unpatched-git");
+    rig.cmd("git-family.lock", &[])
+        .assert()
+        .code(1)
+        .stdout(format!(
+            "{}\n  W13 fail pennant: resolved from git+https://example.org/pennant?branch=main#0123456789abcdef, not the registry\n  1 failed, 0 warnings\n",
+            rig.title()
+        ));
+}
+
+#[test]
+fn a_family_crate_from_a_path_without_a_patch_fails() {
+    // patch-used.lock has pennant as a path package; nothing asks for it.
+    let rig = Canary::new("unpatched-local");
+    rig.cmd("patch-used.lock", &[])
+        .assert()
+        .code(1)
+        .stdout(format!(
+            "{}\n  W13 fail pennant: resolved from a local path, not the registry; pass --patch pennant=PATH if that is intended\n  1 failed, 0 warnings\n",
+            rig.title()
+        ));
+    assert_eq!(rig.log().len(), 3, "no fourth call without --patch");
+}
+
+#[test]
+fn of_two_patches_only_the_skipped_one_is_named() {
+    let rig = Canary::new("patch-two");
+    let pen = checkout(&rig, "pennant-new");
+    let sto = checkout(&rig, "stoker-new");
+    // patch-used.lock locks pennant from a path and stoker from the registry.
+    let metadata = rig.metadata_for_checkouts("two", &[("pennant", "0.9.4", &pen)]);
+    rig.cmd(
+        "patch-used.lock",
+        &[
+            "--patch",
+            &format!("pennant={pen}"),
+            "--patch",
+            &format!("stoker={sto}"),
+        ],
+    )
+    .env("FAKE_CARGO_METADATA_FINAL", &metadata)
+    .assert()
+    .code(1)
+    .stdout(format!(
+        "{}\n  W13 fail stoker: --patch {sto} was not used: cargo resolved 0.4.1 from the registry, not the checkout\n  1 failed, 0 warnings\n",
+        rig.title()
+    ));
+}
+
+#[test]
+fn the_same_patch_crate_twice_is_refused_before_anything_is_written() {
+    let rig = Canary::new("patch-twice");
+    rig.cmd(
+        "ok.lock",
+        &["--patch", "pennant=/a", "--patch", "pennant=/b"],
+    )
+    .assert()
+    .code(2)
+    .stdout("")
+    .stderr("error: --patch pennant is given twice\n");
+    assert!(rig.log().is_empty(), "no cargo before the error");
+    assert!(!rig.keep.exists(), "nothing written");
 }
 
 #[test]
@@ -659,9 +878,13 @@ fn a_patch_crate_name_outside_the_cargo_alphabet_is_a_usage_error() {
     for bad in ["a b=/x", "x/y=/z", "x\"=/z", "=/z", "x="] {
         rig.cmd("ok.lock", &["--patch", bad]).assert().code(2);
     }
+    // A valid name parses; ok.lock does not use it, so the run ends on the unused-patch finding.
     rig.cmd("ok.lock", &["--patch", "my_crate-2=/z"])
         .assert()
-        .success();
+        .code(1)
+        .stdout(predicate::str::contains(
+            "my_crate-2: --patch /z was not used",
+        ));
 }
 
 #[test]

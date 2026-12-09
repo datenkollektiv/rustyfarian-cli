@@ -19,6 +19,10 @@ rustyfarian-cli wave canary [--waves DIR] [--wave NAME] [--patch CRATE=PATH]... 
 | The scratch manifest is written with TOML string escaping | A patch path with `"` or `\` broke the prototype's manifest | String formatting |
 | `canary` runs cargo with the scratch directory as working directory | The calling repo's `.cargo/config.toml` or toolchain file must not reach the resolve (a `--keep DIR` inside a repo still gets that repo's) | `--manifest-path` only |
 | An unknown `--wave` in `canary`, a missing `cargo`, an unreadable root `Cargo.toml` or lockfile: `error: …`, exit 1 | The prototype raised a traceback | Reproducing the crash |
+| Every `--patch` is checked against the final lockfile (W13) | Cargo skips a patch it does not select, a pre-release checkout under `"*"` for one, and still exits 0 | Trusting cargo's exit code |
+| The scratch manifest ends with an empty `[workspace]` table | A `--keep DIR` inside a Cargo workspace failed with "believes it's in a workspace when it's not" | Telling the user to keep it elsewhere |
+| `--patch` takes the package from `cargo metadata`, compared by `manifest_path` | The lockfile only says some path package has the name; a `[patch]` in a parent `.cargo/config.toml` can win over `--patch` and still pass | Reading the lockfile alone |
+| A family or one-copy crate from a local path or a git source without `--patch` fails W13 | It is not the registry copy a new consumer gets | Ignoring path packages |
 | `RELEASE_ALLOW_OLD_WAVE` is not read | The prototype does not read it; the release recipe owns the opt-out | Porting it |
 
 ## Constraints
@@ -53,6 +57,16 @@ Each is reported again in the parity run when it shows.
 - **Control characters:** anything read from a file shows them as `?` in a finding, so file content cannot start an output line or forge a GitHub workflow command; the two W13 texts with cargo's stderr keep their line breaks, with continuation lines indented four spaces and only the first line in the GitHub annotation.
 - **`--keep DIR`:** an empty value is a usage error; refused when DIR is not empty and not an earlier `wave-canary` scratch crate; the prototype overwrote `Cargo.toml`, `src/lib.rs` and `Cargo.lock` there.
 - **`--patch CRATE=PATH`:** CRATE takes letters, digits, `_` and `-`; anything else is a usage error.
+- **Unused `--patch`:** a patch that is not in the lockfile as a path package, or is listed under `[[patch.unused]]`, is a W13 failure naming the crate and the absolute path; the prototype passed silently.
+- **Pre-release checkout:** it cannot be canaried, because the scratch requirement is `"*"`; the finding says so.
+- **Patch source:** with `--patch` a fourth cargo call, `cargo metadata --format-version 1 --locked`, runs on the final lockfile.
+- Every path package of the patched name must have a `manifest_path` that canonicalises to the requested `<PATH>/Cargo.toml`; equality, not containment, because cargo does not search subdirectories.
+- Another checkout (a `[patch]` in a parent `.cargo/config.toml`, or a path dependency of another checkout) fails W13 naming both directories; a path that cannot be canonicalised is a failing finding too.
+- **Local path or git source without `--patch`:** a family or one-copy crate locked without a `source` (a path) or with one that does not start with `registry+` or `sparse+` (for example `git+…` from a `[patch]` in a cargo config), other than the scratch crate and the `--patch` crates, fails W13; the prototype did not look.
+- Known consequence: a patched checkout A that pulls family crate B through its own path dependency is red until `--patch B=PATH` is passed too.
+- The Python prototype has none of these checks.
+- **Same crate twice:** `--patch pennant=A --patch pennant=B` is a usage error (exit 2); the prototype kept the last.
+- **Scratch workspace:** the Python prototype has both holes (no `[workspace]` table, no unused-patch check); they are fixed here, not kept for comparison.
 - **Scratch directory on error:** a runtime error after the temporary directory was created names it.
 
 ## Open Questions

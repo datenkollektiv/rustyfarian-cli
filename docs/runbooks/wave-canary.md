@@ -78,6 +78,10 @@ target/debug/rustyfarian-cli wave canary \
 
 - `--patch CRATE=PATH` may be repeated; PATH is the crate's own directory, the one holding its `Cargo.toml`.
 - A stale requirement in the patched crate fails here, before `cargo publish`.
+- A patch cargo does not use fails W13 naming the crate and the path; the usual cause is a pre-release version in the checkout, which `"*"` does not select, so release-version it first.
+- The same crate cannot be given twice.
+- With `--patch`, cargo metadata then checks that the package cargo took is the checkout at PATH; a `[patch]` in a `.cargo/config.toml` above the scratch directory that wins over it fails W13 naming both directories.
+- A patched checkout that pulls another family crate through its own path dependency fails W13 until that crate is patched too with `--patch CRATE=PATH`.
 
 ## Compare with the prototype
 

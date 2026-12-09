@@ -1,0 +1,26 @@
+version = 4
+
+[[package]]
+name = "esp-hal"
+version = "1.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "pennant"
+version = "0.9.3"
+source = "git+https://example.org/pennant?branch=main#0123456789abcdef"
+
+[[package]]
+name = "rgb"
+version = "0.8.50"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "stoker"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "wave-canary"
+version = "0.0.0"
+dependencies = ["esp-hal", "pennant", "rgb", "stoker"]
