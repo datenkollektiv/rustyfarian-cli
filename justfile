@@ -125,6 +125,11 @@ ci-audit:
 deny:
     cargo deny check
 
+# bump one dependency in Cargo.lock only (needs the network): `just update-dep serde_json`, or pin with `just update-dep serde_json 1.0.157`
+[group('CI')]
+update-dep crate version="":
+    cargo update -p {{ crate }} {{ if version == "" { "" } else { "--precise " + version } }}
+
 # build and test on the minimum Rust version in Cargo.toml's rust-version (installed by `just setup rust`)
 [group('CI')]
 msrv:

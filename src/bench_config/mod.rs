@@ -143,6 +143,37 @@ pub struct Step {
     pub run: Vec<String>,
     pub run_timeout: f64,
     pub serial_reject: Option<String>,
+    /// Switch the board's SmartUSBHub channel before the step is judged.
+    pub power: Option<Power>,
+    /// Seconds the channel stays off in a `power = "cycle"` step.
+    pub power_off_s: f64,
+    /// Switch the channel's data lines.
+    pub data: Option<DataSwitch>,
+    /// What a `duration` step demands of the supply current.
+    pub current: Option<CurrentBounds>,
+}
+
+/// A step's `power` value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Power {
+    Cycle,
+    Off,
+    On,
+}
+
+/// A step's `data` value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataSwitch {
+    Off,
+    On,
+}
+
+/// What a `current` step demands of the supply current, in mA; unset bounds are not judged.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CurrentBounds {
+    pub min_ma: Option<f64>,
+    pub max_ma: Option<f64>,
+    pub peak_ma: Option<f64>,
 }
 
 impl Step {

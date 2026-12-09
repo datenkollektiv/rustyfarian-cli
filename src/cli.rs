@@ -59,7 +59,7 @@ Cargo.toml declares in [workspace.metadata.rustyfarian] (or [package.metadata.ru
 Exit codes:
   0  no failing finding (warnings are fine)
   1  at least one failing finding, or a runtime error (error: ...)
-  2  bad usage, no wave files, or an unreadable wave file";
+  2  bad usage (also a --repo that is not a directory), no wave files, or an unreadable wave file";
 
 const WAVE_CANARY_AFTER_HELP: &str = "\
 Resolves the latest published version of every [family] crate together, in a scratch crate with

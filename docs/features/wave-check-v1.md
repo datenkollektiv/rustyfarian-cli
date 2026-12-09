@@ -42,6 +42,7 @@ Each is reported again in the parity run when it shows.
 - **Requirements Cargo rejects:** leading zeros (`01.2`) and a pre-release without a patch (`1.0-rc.1`) are now "use a caret or an exact requirement".
 - **Partial exact requirements:** `=1` and `=1.2` are rejected, in a wave file (exit 2) and in a repo (W02/W03, "an exact requirement needs a full version"); Cargo reads them as a range, and the prototype took them as `1.2.0`.
 - **Build metadata:** `0.9.1+x` parses; a locked version such as `1.2.3+spec` is no longer off the wave in the canary.
+- **Repo directory:** a `--repo` that is not a directory is exit 2; the prototype scanned nothing and passed. An unreadable repo root is a runtime error (exit 1); an unreadable subdirectory is skipped.
 - **Wave directory:** no "next to the script" fallback; no wave files is exit 2, not 1.
 - **Errors:** tracebacks and `wave-check: …` become `error: …`; clap accepts no abbreviated options.
 - **W02 `unreadable manifest: …`:** the parser's message text differs.

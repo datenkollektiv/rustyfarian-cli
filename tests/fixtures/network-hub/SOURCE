@@ -1,0 +1,5 @@
+repo: rustyfarian-network
+branch: main
+commit: ba92c2a0860246686a4773f9b6d7698fd2143d85
+dirty: no
+note: bench/c6/hub-current.toml and hub-gate.toml are verbatim copies; bench/bench.toml is trimmed to the C6 board and its commands. Hand-synced: just sync-bench-fixtures does not touch this fixture.

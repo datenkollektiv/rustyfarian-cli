@@ -14,6 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `wave canary`: resolves the published family crates together and reports copies off the wave (W13)
 - `semver` dependency for requirement parsing (ADR-012)
 - `fleet actions`: a device's actions as a table or JSON, and one action's status history with `--action`
+- Bench scenarios: the hub step keys `power`, `power_off_s`, `data` and `current`, with the Python client's checks
+- `just update-dep`: bumps one dependency in `Cargo.lock` only
+
+### Fixed
+- `wave check` exits 2 when `--repo` is not a directory, instead of passing with nothing checked
+
+### Security
+- `serde_json` 1.0.157 in `Cargo.lock` (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659)
 
 ## [0.1.0] - 2026-11-30
 

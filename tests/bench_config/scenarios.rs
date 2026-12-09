@@ -250,3 +250,141 @@ fn a_scenario_carries_its_board_and_path() {
     assert_eq!(sc.board.key, "s3");
     assert!(sc.path.ends_with("bench/s3/c.toml"));
 }
+
+// -- `_check_outage`: no `expect` and no `{port}` while the board is cut ------------------------
+
+const BOOT: &str = "[[step]]\nsay = \"boot\"\nexpect = \"boot:\"\n";
+const OFF_POWER: &str = "[[step]]\nsay = \"cut\"\npower = \"off\"\nduration = 1\n";
+const OFF_DATA: &str = "[[step]]\nsay = \"cut\"\ndata = \"off\"\nduration = 1\n";
+const BACK_POWER: &str = "[[step]]\nsay = \"back\"\npower = \"on\"\nexpect = \"boot:\"\n";
+const BACK_POWER_QUIET: &str = "[[step]]\nsay = \"back\"\npower = \"on\"\nduration = 1\n";
+const BACK_DATA: &str = "[[step]]\nsay = \"back\"\ndata = \"on\"\nexpect = \"boot:\"\n";
+const CYCLE: &str = "[[step]]\nsay = \"cold\"\npower = \"cycle\"\nexpect = \"boot:\"\n";
+const WATCH: &str = "[[step]]\nsay = \"watch\"\nduration = 1\nreject = \"PANIC\"\n";
+const ATTENDED_BACK: &str =
+    "[[step]]\nsay = \"back\"\npower = \"on\"\nexpect = \"boot:\"\nattended = true\n";
+const ATTENDED_OFF: &str =
+    "[[step]]\nsay = \"cut\"\npower = \"off\"\nduration = 1\nattended = true\n";
+const ATTENDED_BOOT: &str = "[[step]]\nsay = \"boot\"\nexpect = \"boot:\"\nattended = true\n";
+const HOOK_PORT: &str = "[[step]]\nsay = \"hook\"\nrun = [\"hook\", \"{port}\"]\nduration = 1\n";
+const PROBE_PORT: &str =
+    "[[step]]\nsay = \"probe\"\nprobe = [\"tail\", \"{port}\"]\nduration = 1\n";
+const HOOK_ESCAPED: &str =
+    "[[step]]\nsay = \"hook\"\nrun = [\"hook\", \"{{port}}\"]\nduration = 1\n";
+const HOOK_PLAIN: &str = "[[step]]\nsay = \"hook\"\nrun = [\"hook\", \"now\"]\nduration = 1\n";
+
+fn outage(steps: &[&str]) -> Result<(), String> {
+    let text = format!("examples = [\"x\"]\n{}", steps.join(""));
+    load_scenario(&text).map(|_| ()).map_err(|e| e.to_string())
+}
+
+const W: &str = "bench/s3/c.toml";
+
+#[test]
+fn an_expect_after_the_matching_on_loads() {
+    for steps in [
+        vec![OFF_POWER, BACK_POWER, BOOT],
+        vec![OFF_POWER, CYCLE, BOOT],
+        vec![OFF_DATA, BACK_DATA, BOOT],
+        vec![OFF_POWER, WATCH, BACK_POWER],
+        vec![OFF_POWER, OFF_POWER, BACK_POWER, BOOT],
+        vec![OFF_POWER, OFF_DATA, BACK_POWER_QUIET, BACK_DATA, BOOT],
+        vec![BOOT, OFF_POWER, BACK_POWER, BOOT, OFF_DATA, BACK_DATA, BOOT],
+        vec![BOOT, OFF_POWER],
+    ] {
+        assert_eq!(outage(&steps), Ok(()), "{steps:?}");
+    }
+}
+
+#[test]
+fn an_expect_while_off_is_a_load_error() {
+    let cases: [(Vec<&str>, usize, &str); 6] = [
+        (vec![OFF_POWER, BOOT], 2, "power"),
+        (vec![OFF_DATA, BOOT], 2, "data"),
+        (vec![OFF_POWER, BACK_DATA, BOOT], 2, "power"),
+        (vec![OFF_DATA, BACK_POWER, BOOT], 2, "data"),
+        (vec![OFF_POWER, WATCH, BOOT], 3, "power"),
+        (
+            vec![OFF_POWER, OFF_DATA, BACK_POWER, BACK_DATA, BOOT],
+            3,
+            "data",
+        ),
+    ];
+    for (steps, n, key) in cases {
+        assert_eq!(
+            outage(&steps),
+            Err(format!(
+                "{W} step {n}: 'expect' after {key} = \"off\" and before its \"on\" step"
+            )),
+            "{steps:?}"
+        );
+    }
+}
+
+#[test]
+fn the_unattended_run_that_drops_the_on_partner_is_a_load_error() {
+    // the plain run loads; the unattended run drops the attended "on" step and keeps the expect
+    assert_eq!(outage(&[OFF_POWER, ATTENDED_BACK, ATTENDED_BOOT]), Ok(()));
+    assert_eq!(
+        outage(&[OFF_POWER, ATTENDED_BACK, BOOT]),
+        Err(format!(
+            "{W} step 3: 'expect' after power = \"off\" and before its \"on\" step (unattended run)"
+        ))
+    );
+    // the attended run drops the unattended "on" step and keeps the attended expect
+    assert_eq!(
+        outage(&[ATTENDED_OFF, BACK_POWER, ATTENDED_BOOT]),
+        Err(format!(
+            "{W} step 3: 'expect' after power = \"off\" and before its \"on\" step (attended run)"
+        ))
+    );
+}
+
+#[test]
+fn a_port_placeholder_while_the_board_is_cut_is_a_load_error() {
+    for (action, key, steps) in [
+        (HOOK_PORT, "power", vec![OFF_POWER, "A", BACK_POWER_QUIET]),
+        (PROBE_PORT, "power", vec![OFF_POWER, "A", BACK_POWER_QUIET]),
+        (HOOK_PORT, "data", vec![OFF_DATA, "A", BACK_DATA]),
+        (
+            PROBE_PORT,
+            "power",
+            vec![OFF_POWER, WATCH, "A", BACK_POWER_QUIET],
+        ),
+    ] {
+        let n = steps.iter().position(|s| *s == "A").expect("action") + 1;
+        let steps: Vec<&str> = steps
+            .iter()
+            .map(|s| if *s == "A" { action } else { s })
+            .collect();
+        assert_eq!(
+            outage(&steps),
+            Err(format!(
+                "{W} step {n}: `{{port}}` while the board's {key} is cut; the board has no port then"
+            ))
+        );
+    }
+}
+
+#[test]
+fn a_port_placeholder_in_one_mode_only_names_the_mode() {
+    assert_eq!(
+        outage(&[OFF_POWER, ATTENDED_BACK, HOOK_PORT]),
+        Err(format!(
+            "{W} step 3: `{{port}}` while the board's power is cut; the board has no port then (unattended run)"
+        ))
+    );
+}
+
+#[test]
+fn commands_without_a_port_field_or_outside_the_cut_load() {
+    assert_eq!(outage(&[OFF_POWER, HOOK_PLAIN, BACK_POWER_QUIET]), Ok(()));
+    assert_eq!(outage(&[OFF_POWER, HOOK_ESCAPED, BACK_POWER_QUIET]), Ok(()));
+    for steps in [
+        [OFF_POWER, BACK_POWER_QUIET, HOOK_PORT],
+        [HOOK_PORT, OFF_POWER, BACK_POWER_QUIET],
+        [OFF_POWER, CYCLE, PROBE_PORT],
+    ] {
+        assert_eq!(outage(&steps), Ok(()), "{steps:?}");
+    }
+}

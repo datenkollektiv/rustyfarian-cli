@@ -102,3 +102,14 @@ fn list_takes_no_arguments_and_repo_goes_before_it() {
             .stderr(predicates::str::contains("error:"));
     }
 }
+
+#[test]
+fn hub_steps_in_a_scenario_do_not_stop_list() {
+    cargo_bin_cmd!("rustyfarian-cli")
+        .current_dir(manifest_dir())
+        .args(["--repo", "tests/fixtures/network-hub", "list"])
+        .assert()
+        .success()
+        .stderr("")
+        .stdout(predicates::str::contains("c6/hub-current"));
+}

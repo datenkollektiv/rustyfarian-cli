@@ -530,3 +530,257 @@ fn step_errors_are_reported_in_pythons_order() {
         &["'run_timeout' needs 'run'"],
     );
 }
+
+// -- hub keys: `power`, `power_off_s`, `data` ---------------------------------------------------
+
+const AT: &str = "bench/s3/c.toml step 1: ";
+
+fn hub_fails(lines: &[&str]) -> String {
+    fails(&scenario(lines))
+}
+
+#[test]
+fn hub_keys_default_to_nothing() {
+    let s = bare();
+    assert_eq!((s.power, s.data, s.power_off_s), (None, None, 2.0));
+    assert_eq!(s.current, None);
+}
+
+#[test]
+fn power_data_and_power_off_s_are_stored() {
+    use rustyfarian_cli::bench_config::{DataSwitch, Power};
+    let s = step_of(&["power = \"cycle\"", "power_off_s = 3", EXPECT_A]);
+    assert_eq!((s.power, s.power_off_s), (Some(Power::Cycle), 3.0));
+    let s = step_of(&["power = \"on\"", EXPECT_A]);
+    assert_eq!(s.power, Some(Power::On));
+    let s = step_of(&["power = \"off\"", "duration = 1"]);
+    assert_eq!(s.power, Some(Power::Off));
+    let s = step_of(&["data = \"on\"", EXPECT_A]);
+    assert_eq!(s.data, Some(DataSwitch::On));
+    let s = step_of(&["data = \"off\"", "duration = 1", "reset = false"]);
+    assert_eq!(s.data, Some(DataSwitch::Off));
+}
+
+#[test]
+fn power_and_data_take_only_their_own_words() {
+    let power = format!("{AT}'power' must be one of \"cycle\", \"off\", \"on\"");
+    for v in ["\"toggle\"", "1", "true", "\"cycle \""] {
+        assert_eq!(hub_fails(&[&format!("power = {v}"), EXPECT_A]), power);
+    }
+    let data = format!("{AT}'data' must be one of \"off\", \"on\"");
+    for v in ["\"cycle\"", "0", "false"] {
+        assert_eq!(hub_fails(&[&format!("data = {v}"), EXPECT_A]), data);
+    }
+}
+
+#[test]
+fn power_combinations_are_refused() {
+    assert_eq!(
+        hub_fails(&["power = \"on\"", "reset = true", EXPECT_A]),
+        format!("{AT}'power' cannot be combined with 'reset'")
+    );
+    // only a real `true` conflicts here; a non-boolean reset is judged later
+    has(
+        &hub_fails(&["power = \"on\"", "reset = 1", EXPECT_A]),
+        &["'reset' must be true or false"],
+    );
+    assert_eq!(
+        hub_fails(&["power = \"on\"", "data = \"on\"", EXPECT_A]),
+        format!("{AT}'power' cannot be combined with 'data'")
+    );
+}
+
+#[test]
+fn power_off_s_needs_power_cycle_and_a_positive_number() {
+    let needs = format!("{AT}'power_off_s' needs power = \"cycle\"");
+    assert_eq!(hub_fails(&["power_off_s = 1", EXPECT_A]), needs);
+    assert_eq!(
+        hub_fails(&["power = \"on\"", "power_off_s = 1", EXPECT_A]),
+        needs
+    );
+    // the missing cycle wins over a bad number
+    assert_eq!(hub_fails(&["power_off_s = \"x\"", EXPECT_A]), needs);
+    let cycle = "power = \"cycle\"";
+    assert_eq!(
+        hub_fails(&[cycle, "power_off_s = \"x\"", EXPECT_A]),
+        format!("{AT}'power_off_s' must be a finite number")
+    );
+    for v in ["0", "-1", "0.0"] {
+        assert_eq!(
+            hub_fails(&[cycle, &format!("power_off_s = {v}"), EXPECT_A]),
+            format!("{AT}'power_off_s' must be > 0")
+        );
+    }
+}
+
+#[test]
+fn an_off_step_needs_a_duration_and_takes_nothing_else() {
+    for (key, line) in [("power", "power = \"off\""), ("data", "data = \"off\"")] {
+        assert_eq!(
+            hub_fails(&[line, EXPECT_A]),
+            format!("{AT}'{key} = \"off\"' needs 'duration'")
+        );
+        for (other, extra) in [
+            ("expect", "expect = \"x\""),
+            ("confirm", "confirm = \"ok?\""),
+            ("reset", "reset = true"),
+            ("probe", "probe = [\"tail\"]"),
+            ("run", "run = [\"echo\"]"),
+            ("reject", "reject = \"PANIC\""),
+            ("settle", "settle = 1"),
+            ("serial_reject", "probe = [\"tail\"]\nserial_reject = \"P\""),
+        ] {
+            let want = if other == "serial_reject" {
+                "probe"
+            } else {
+                other
+            };
+            let e = hub_fails(&[line, "duration = 1", extra]);
+            if key == "power" && other == "reset" {
+                // a boolean `reset = true` meets the earlier power + reset rule first
+                assert_eq!(e, format!("{AT}'power' cannot be combined with 'reset'"));
+            } else {
+                assert_eq!(
+                    e,
+                    format!("{AT}'{key} = \"off\"' cannot be combined with '{want}'")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn an_off_steps_reset_is_judged_by_python_truthiness() {
+    let line = ["power = \"off\"", "duration = 1"];
+    assert!(
+        step_of(&[line[0], line[1], "reset = false"])
+            .power
+            .is_some()
+    );
+    // 0, "" and [] are falsy in Python and pass this check (the bool check then refuses them)
+    for falsy in ["0", "0.0", "\"\"", "[]", "{}"] {
+        let e = hub_fails(&[line[0], line[1], &format!("reset = {falsy}")]);
+        has(&e, &["'reset' must be true or false"]);
+    }
+    for truthy in ["1", "2.5", "\"x\"", "[1]", "{a = 1}"] {
+        assert_eq!(
+            hub_fails(&[line[0], line[1], &format!("reset = {truthy}")]),
+            format!("{AT}'power = \"off\"' cannot be combined with 'reset'")
+        );
+    }
+}
+
+#[test]
+fn hub_errors_come_before_a_bad_expect_and_after_unknown_keys() {
+    let bad_expect = "expect = \"(\"";
+    assert_eq!(
+        hub_fails(&["power = \"toggle\"", bad_expect]),
+        format!("{AT}'power' must be one of \"cycle\", \"off\", \"on\"")
+    );
+    assert_eq!(
+        hub_fails(&["power = \"toggle\"", "bogus = 1", EXPECT_A]),
+        format!("{AT}unknown keys ['bogus']")
+    );
+}
+
+// -- `current` ----------------------------------------------------------------------------------
+
+#[test]
+fn current_bounds_are_stored() {
+    let s = step_of(&["duration = 5", "current = { min_ma = 70, peak_ma = 200.5 }"]);
+    let c = s.current.expect("current");
+    assert_eq!(
+        (c.min_ma, c.max_ma, c.peak_ma),
+        (Some(70.0), None, Some(200.5))
+    );
+    let s = step_of(&[
+        "duration = 5",
+        "data = \"off\"",
+        "current = { max_ma = 30 }",
+    ]);
+    assert_eq!(s.current.expect("current").max_ma, Some(30.0));
+}
+
+#[test]
+fn current_must_be_a_table_with_known_keys_and_something_in_it() {
+    let here = format!("{AT}current");
+    assert_eq!(
+        hub_fails(&["duration = 1", "current = 60"]),
+        format!("{here} must be a table, e.g. {{ min_ma = 60 }}")
+    );
+    assert_eq!(
+        hub_fails(&["duration = 1", "current = {}"]),
+        format!("{here} must set at least one of min_ma, max_ma, peak_ma")
+    );
+    assert_eq!(
+        hub_fails(&["duration = 1", "current = { zz = 1, aa = 2, min_ma = 40 }"]),
+        format!("{here} has unknown keys ['aa', 'zz']; allowed: min_ma, max_ma, peak_ma")
+    );
+}
+
+#[test]
+fn current_needs_a_duration() {
+    assert_eq!(
+        hub_fails(&[EXPECT_A, "current = { min_ma = 60 }"]),
+        format!("{AT}current needs 'duration': the current is judged over a watch window")
+    );
+}
+
+#[test]
+fn a_bound_is_a_finite_positive_number() {
+    let here = format!("{AT}current");
+    for v in ["\"x\"", "true", "nan", "inf"] {
+        assert_eq!(
+            hub_fails(&["duration = 1", &format!("current = {{ min_ma = {v} }}")]),
+            format!("{here}.min_ma: 'min_ma' must be a finite number")
+        );
+    }
+    for v in ["0", "-5"] {
+        assert_eq!(
+            hub_fails(&["duration = 1", &format!("current = {{ peak_ma = {v} }}")]),
+            format!("{here}.peak_ma must be > 0")
+        );
+    }
+}
+
+#[test]
+fn bounds_are_checked_against_the_hub_floor_and_each_other() {
+    let here = format!("{AT}current");
+    let cur = |t: &str| hub_fails(&["duration = 1", &format!("current = {{ {t} }}")]);
+    assert_eq!(
+        cur("min_ma = 29"),
+        format!("{here}.min_ma must be >= 30: the hub reads 0 below 30 mA")
+    );
+    assert!(
+        step_of(&["duration = 1", "current = { min_ma = 30 }"])
+            .current
+            .is_some()
+    );
+    assert_eq!(
+        cur("min_ma = 80, max_ma = 40"),
+        format!("{here}: min_ma must not exceed max_ma")
+    );
+    assert_eq!(
+        cur("max_ma = 80, peak_ma = 40"),
+        format!(
+            "{here}: max_ma must not exceed peak_ma: a mean cannot pass max_ma and still reach peak_ma, so the peak bound could never trigger"
+        )
+    );
+    assert_eq!(
+        cur("min_ma = 80, peak_ma = 40"),
+        format!("{here}: min_ma must not exceed peak_ma")
+    );
+}
+
+#[test]
+fn a_run_timeout_error_comes_before_a_bad_current() {
+    assert_eq!(
+        hub_fails(&["duration = 1", "run_timeout = 5", "current = 1"]),
+        format!("{AT}'run_timeout' needs 'run'")
+    );
+    // and the bool keys are read after current
+    assert_eq!(
+        hub_fails(&["duration = 1", "optional = 1", "current = 1"]),
+        format!("{AT}current must be a table, e.g. {{ min_ma = 60 }}")
+    );
+}

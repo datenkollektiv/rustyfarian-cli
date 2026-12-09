@@ -34,6 +34,10 @@ pub fn check(args: WaveCheckArgs, top_repo: Option<PathBuf>) -> anyhow::Result<E
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
+    if !repo.is_dir() {
+        eprintln!("error: --repo {} is not a directory", repo.display());
+        return Ok(ExitCode::from(EXIT_CONFIG));
+    }
 
     let (dir, waves) = match open_waves(args.waves) {
         Ok(opened) => opened,
@@ -85,7 +89,7 @@ pub fn check(args: WaveCheckArgs, top_repo: Option<PathBuf>) -> anyhow::Result<E
         });
     }
 
-    let files = repo_files(&repo);
+    let files = repo_files(&repo).with_context(|| format!("cannot read {}", repo.display()))?;
     for rel in &files {
         let shown = display_path(rel);
         let file_name = rel.file_name().and_then(|n| n.to_str());
@@ -345,7 +349,7 @@ fn emit(report: &Report, title: &str) -> anyhow::Result<ExitCode> {
 /// The repo's files, relative to `repo`: what git lists, else a walk. The walk is the fallback
 /// when git fails or prints nothing (not a repo, nothing added yet); only paths that are files
 /// are kept.
-fn repo_files(repo: &Path) -> Vec<PathBuf> {
+fn repo_files(repo: &Path) -> io::Result<Vec<PathBuf>> {
     let listed = proc::command("git")
         .arg("-C")
         .arg(repo)
@@ -362,21 +366,26 @@ fn repo_files(repo: &Path) -> Vec<PathBuf> {
         })
         .filter(|names| !names.is_empty());
     match listed {
-        Some(names) => names
+        Some(names) => Ok(names
             .into_iter()
             .filter(|n| repo.join(n).is_file())
-            .collect(),
+            .collect()),
         None => walk(repo),
     }
 }
 
-fn walk(repo: &Path) -> Vec<PathBuf> {
+/// Every file under `repo`. The root must be readable; an unreadable subdirectory is skipped.
+fn walk(repo: &Path) -> io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     let mut dirs = vec![repo.to_path_buf()];
+    let mut root = true;
     while let Some(dir) = dirs.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if root => return Err(e),
+            Err(_) => continue,
         };
+        root = false;
         for entry in entries.flatten() {
             if SKIP_DIRS.iter().any(|s| entry.file_name() == *s) {
                 continue;
@@ -392,7 +401,7 @@ fn walk(repo: &Path) -> Vec<PathBuf> {
         }
     }
     files.sort();
-    files
+    Ok(files)
 }
 
 #[cfg(test)]
@@ -414,6 +423,13 @@ mod tests {
     }
 
     #[test]
+    fn the_walk_of_a_missing_root_is_an_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let e = walk(&dir.path().join("missing")).expect_err("no root");
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
     fn the_walk_skips_the_listed_directories_and_keeps_hidden_ones() {
         let dir = tempfile::tempdir().expect("tempdir");
         for f in [
@@ -431,7 +447,11 @@ mod tests {
             std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
             std::fs::write(path, "").expect("write");
         }
-        let names: Vec<_> = walk(dir.path()).iter().map(|p| display_path(p)).collect();
+        let names: Vec<_> = walk(dir.path())
+            .expect("walk")
+            .iter()
+            .map(|p| display_path(p))
+            .collect();
         assert_eq!(
             names,
             [".github/workflows/rust.yml", "Cargo.toml", "a/Cargo.toml"]
