@@ -79,7 +79,7 @@ Dotted edge: a natural fit, not adopted yet.
 Install a tagged release (needs a Rust toolchain; see [ADR-006](docs/adr/006-public-repo-tagged-installs.md)):
 
 ```bash
-cargo install --git https://github.com/datenkollektiv/rustyfarian-cli --tag v0.1.0 --locked
+cargo install --git https://github.com/datenkollektiv/rustyfarian-cli --tag v0.2.0 --locked
 ```
 
 From a local checkout, `just install` installs the working tree into `~/.cargo/bin`.

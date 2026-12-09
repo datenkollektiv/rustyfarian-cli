@@ -8,8 +8,9 @@
 //! cargo still reads every `.cargo/config.toml` above the scratch directory, and these directories
 //! live under `<repo>/target/tmp`, so a `.cargo/config.toml` in the repo, in a parent of the repo,
 //! or `$HOME/.cargo/config.toml` when the repo is under `$HOME`, would reach these tests.
-//! Nothing is deleted: a later run reuses the scratch crates the first one left (accepted by
-//! `--keep`), and rewrites the rest.
+//! Every run gets a fresh directory that is removed when the test ends. A directory reused across
+//! runs broke CI: the cached `target/` came back with the scratch crate only half there, which
+//! `--keep` refuses to overwrite.
 
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -22,19 +23,20 @@ use predicates::prelude::*;
 /// A test directory with the waves, two checkouts of `wvzz-demo-a` and a private `CARGO_HOME`.
 struct Rig {
     root: PathBuf,
+    /// Removes the directory when the test ends.
+    _dir: tempfile::TempDir,
 }
 
 impl Rig {
     fn new(label: &str) -> Rig {
-        let root = fs::canonicalize({
-            let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-                .join("wave-real-cargo")
-                .join(label);
-            fs::create_dir_all(&dir).expect("test dir");
-            dir
-        })
-        .expect("canonical test dir");
-        let rig = Rig { root };
+        let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wave-real-cargo");
+        fs::create_dir_all(&base).expect("test base dir");
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("{label}-"))
+            .tempdir_in(&base)
+            .expect("test dir");
+        let root = fs::canonicalize(dir.path()).expect("canonical test dir");
+        let rig = Rig { root, _dir: dir };
         // A family of one: published nowhere, so only a patch can resolve it.
         let waves = rig.root.join("waves");
         fs::create_dir_all(&waves).expect("waves dir");
@@ -124,11 +126,7 @@ fn a_patch_with_no_override_resolves_from_its_checkout() {
 fn a_patch_path_given_as_a_symlink_is_the_same_checkout() {
     let rig = Rig::new("symlink");
     let link = rig.path("link");
-    // A second run finds the link from the first.
-    match symlink(rig.path("one"), &link) {
-        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => panic!("symlink: {e}"),
-        _ => {}
-    }
+    symlink(rig.path("one"), &link).expect("symlink");
     rig.canary(&link, &rig.path("free/k"))
         .assert()
         .success()
