@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - `wave check` exits 2 when `--repo` is not a directory, instead of passing with nothing checked
+- `wave canary` fails W13 when cargo does not use a `--patch` checkout (a pre-release, or a crate outside the graph), instead of passing without it
+- `wave canary` fails W13 when a `--patch` crate resolves from another checkout (for example through a `[patch]` in a `.cargo/config.toml`); it compares `cargo metadata`'s `manifest_path` with the requested path
+- `wave canary` fails W13 when a family or one-copy crate resolves from a local path or a git source without `--patch`
+- `wave canary --keep DIR` works inside a Cargo workspace: the scratch crate is its own workspace root
+- `wave canary` refuses the same crate given twice with `--patch`
+- `serde` 1.0.230 in `Cargo.lock`, off the yanked 1.0.229
 
 ### Security
 - `serde_json` 1.0.157 in `Cargo.lock` (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659)

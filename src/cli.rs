@@ -67,14 +67,21 @@ every feature on, and runs `cargo generate-lockfile` and `cargo metadata` there 
 network). Nothing is built. Fails when a one-copy crate resolves twice, or outside the wave; the
 crate that asked for a stray copy is named only when a crate resolves more than once. A completed
 run names the scratch directory in its title (it is kept); the two early stops keep a short title.
---keep DIR inside a repo still picks up that repo's `.cargo/config.toml`. A non-empty DIR that is
-not an earlier scratch crate is refused. Wave files: --waves DIR, else $RUSTYFARIAN_CI/conventions/waves.
+Each --patch must resolve from its PATH: a patch cargo does not use fails W13 naming the crate and
+the path, and a pre-release checkout cannot be canaried (the scratch requirement \"*\" skips it).
+With --patch one more call, `cargo metadata --locked`, checks that the package cargo took is the one
+at PATH: another checkout (a [patch] in a `.cargo/config.toml`, or a path dependency) fails W13
+naming both directories. A family or one-copy crate that resolves from a local path without its own
+--patch also fails W13. The scratch crate is its own workspace root, so --keep DIR inside a Cargo
+workspace works. $CARGO_HOME/config.toml and every `.cargo/config.toml` above DIR (or the
+temporary directory) still reach the resolve. A non-empty DIR that is not an earlier scratch crate
+is refused. Wave files: --waves DIR, else $RUSTYFARIAN_CI/conventions/waves.
 
 Exit codes:
   0  no failing finding
   1  at least one failing finding (also: the family does not resolve), or a runtime error
      (error: ...), such as an unknown --wave, a refused --keep or cargo not runnable
-  2  bad usage, no wave files, or an unreadable wave file";
+  2  bad usage (also the same --patch crate twice), no wave files, or an unreadable wave file";
 
 const SUBMIT_AFTER_HELP: &str = "\
 Environment:
@@ -233,7 +240,7 @@ pub struct WaveCanaryArgs {
     /// Canary this wave [default: the current wave]
     #[arg(long, value_name = "NAME")]
     pub wave: Option<String>,
-    /// Resolve CRATE from a checkout, before publishing (repeatable)
+    /// Resolve CRATE from a checkout, before publishing; fails if cargo does not use it (repeatable, once per crate)
     #[arg(long, value_name = "CRATE=PATH", value_parser = patch_arg)]
     pub patch: Vec<(String, PathBuf)>,
     /// Write the scratch crate here instead of a temporary directory

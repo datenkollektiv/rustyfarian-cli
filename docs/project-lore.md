@@ -23,6 +23,18 @@ Cargo unifies features per crate, so every `serde_json::Value` (e.g. the re-seri
 It also pulls `indexmap` and `foldhash`, whose Zlib licence fails `just ci-deny`.
 Fix: when one payload needs a fixed key order, write that JSON field by field instead (as `bench_remote::job_body` does).
 
+**Cargo skips a `[patch]` it cannot use and still exits 0; only `[[patch.unused]]` in `Cargo.lock` shows it.**
+A requirement such as `"*"` or `"1"` never selects a pre-release, so a checkout at `1.0.158-rc.1` is ignored and the registry copy resolves instead.
+Fix: after `cargo generate-lockfile`, require a package of that name without a `source` key and no `[[patch.unused]]` entry (as `judge_lock` in `src/wave/canary.rs` does).
+
+**A `[patch]` in a `.cargo/config.toml` beats the `[patch]` in the crate's own `Cargo.toml`, and the lockfile cannot show it.**
+`Cargo.lock` records a path package without its path, so two checkouts of one crate look the same; cargo reads the config from `$CARGO_HOME` and from every directory above its working directory.
+Fix: compare `manifest_path` from `cargo metadata --locked` with the canonical path of the checkout that was asked for (as `judge_source` in `src/wave/canary.rs` does).
+
+**A generated crate below a directory with a `[workspace]` manifest does not resolve unless its own manifest has a `[workspace]` table.**
+Cargo walks up, finds the parent workspace and stops with "current package believes it's in a workspace when it's not", before any dependency is looked at.
+Fix: end the generated `Cargo.toml` with an empty `[workspace]` table (as `scratch_manifest` does); `[patch]` still applies.
+
 ---
 
 ## Test Infrastructure

@@ -56,6 +56,12 @@ The wave file names the CLI tag (`[tools] cli`), and the CLI reads the wave file
 - Under `GITHUB_ACTIONS=true`, each finding also prints `::error` or `::warning` with `file`, `line` and `title=wave <ID>`.
 - Exit 0: no failing finding; exit 1: at least one, or a runtime error (`error: …` on stderr); exit 2: usage (including a `--repo` that is not a directory), no wave files, or an unreadable wave file (ADR-001).
 - `canary` runs `cargo` as a subprocess from its scratch directory, so the calling repo's `.cargo/config.toml` or toolchain file does not reach it; a `--keep DIR` inside a repo still picks up that repo's.
+- `$CARGO_HOME/config.toml` and every `.cargo/config.toml` above the scratch directory reach the resolve too.
+- The scratch manifest ends with an empty `[workspace]` table, so the scratch crate is its own workspace root and `--keep DIR` inside a Cargo workspace resolves.
+- Each `--patch CRATE=PATH` is checked against the final lockfile: a path package of that name must exist and the crate must not be under `[[patch.unused]]`, else W13 names the crate and the path.
+- With `--patch`, a fourth call, `cargo metadata --format-version 1 --locked`, gives each path package's `manifest_path`; it must canonicalise to the requested checkout's `Cargo.toml`, else W13 names the crate, the requested path and the directory cargo used.
+- A family or one-copy crate locked from a local path or a git URL (any `source` other than `registry+` or `sparse+`), with no `--patch` for it, fails W13.
+- The scratch requirement stays `"*"`, which does not select a pre-release, so a pre-release checkout fails that check instead of being canaried.
 
 ## Consequences
 - No family repo needs Python for the wave check; `scripts/wave-check.py` goes once parity is shown.
