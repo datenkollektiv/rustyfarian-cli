@@ -148,6 +148,96 @@ ci: verify deny
 act job="":
     act {{ if job == "" { "" } else { "-j " + job } }} --pull=false -P ubuntu-latest=catthehacker/ubuntu:act-latest {{ ci_repo_flag }}
 
+# --- Release --------------------------------------------------------------
+# The steps of release-plan.md, one recipe each. Commit, merge to main and push stay with the maintainer.
+
+# set the version in Cargo.toml, Cargo.lock and the README install line: `just release-bump 0.2.0`
+[group('Release')]
+release-bump version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ "{{ version }}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "release-bump: version must be X.Y.Z (got '{{ version }}')" >&2; exit 2; }
+    old="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+    [ -n "$old" ] || { echo "release-bump: no version in Cargo.toml" >&2; exit 1; }
+    grep -q -- '--tag v[0-9][0-9.]* --locked' README.md || { echo "release-bump: no '--tag vX.Y.Z --locked' install line in README.md" >&2; exit 1; }
+    awk -v new="{{ version }}" '!done && /^version = "/ { print "version = \"" new "\""; done = 1; next } { print }' Cargo.toml > Cargo.toml.release-bump
+    mv Cargo.toml.release-bump Cargo.toml
+    sed 's/--tag v[0-9][0-9.]* --locked/--tag v{{ version }} --locked/' README.md > README.md.release-bump
+    mv README.md.release-bump README.md
+    cargo build --quiet
+    awk '/^name = "rustyfarian-cli"$/ { getline; print; exit }' Cargo.lock | grep -qx 'version = "{{ version }}"' || { echo "release-bump: Cargo.lock does not say {{ version }}" >&2; exit 1; }
+    echo "release-bump: $old -> {{ version }} in Cargo.toml, Cargo.lock, README.md"
+
+# turn the changelog's [Unreleased] section into [X.Y.Z], dated today, under a fresh empty [Unreleased]
+[group('Release')]
+release-changelog version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ "{{ version }}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "release-changelog: version must be X.Y.Z (got '{{ version }}')" >&2; exit 2; }
+    grep -q '^## \[Unreleased\]$' CHANGELOG.md || { echo "release-changelog: no '## [Unreleased]' heading in CHANGELOG.md" >&2; exit 1; }
+    if grep -q '^## \[{{ version }}\]' CHANGELOG.md; then echo "release-changelog: CHANGELOG.md already has [{{ version }}]" >&2; exit 1; fi
+    today="$(date +%F)"
+    awk -v heading="## [{{ version }}] - $today" '/^## \[Unreleased\]$/ { print; print ""; print heading; next } { print }' CHANGELOG.md > CHANGELOG.md.release-changelog
+    mv CHANGELOG.md.release-changelog CHANGELOG.md
+    echo "release-changelog: [Unreleased] -> [{{ version }}] - $today"
+
+# show the four host workflows on origin/main's commit; fails unless all four are green (needs the network)
+[group('Release')]
+release-ci-status:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    git fetch --quiet origin main
+    sha="$(git rev-parse origin/main)"
+    mkdir -p tmp
+    curl -fsS "https://api.github.com/repos/datenkollektiv/rustyfarian-cli/actions/runs?head_sha=$sha&per_page=20" > tmp/release-ci-status.json
+    python3 -I - "$sha" tmp/release-ci-status.json <<'PY'
+    import json, sys
+    sha, path = sys.argv[1], sys.argv[2]
+    wanted = ["CI", "Format", "Clippy", "Audit"]
+    latest = {}
+    for run in json.load(open(path)).get("workflow_runs", []):
+        latest.setdefault(run["name"], run)
+    green = 0
+    for name in wanted:
+        run = latest.get(name)
+        state = "no run" if run is None else (run["conclusion"] or run["status"])
+        print(f"{name:8} {sha[:7]} {state}")
+        green += state == "success"
+    print(f"release-ci-status: {green} of {len(wanted)} workflows green on {sha[:7]}")
+    sys.exit(0 if green == len(wanted) else 1)
+    PY
+
+# tag origin/main as vX.Y.Z and move the major tag, after one confirmation (rustyfarian-ci's release.sh; run on main)
+[group('Release')]
+release-tag version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ci="{{ if ci_dir != "" { ci_dir } else { "../rustyfarian-ci" } }}"
+    [ -x "$ci/scripts/release.sh" ] || { echo "release-tag: no $ci/scripts/release.sh; set RUSTYFARIAN_CI" >&2; exit 1; }
+    "$ci/scripts/release.sh" "{{ version }}"
+    echo "release-tag: v{{ version }} pushed"
+
+# install the tagged release into tmp/install-check and run it (needs the network)
+[group('Release')]
+release-verify version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo install --git https://github.com/datenkollektiv/rustyfarian-cli --tag "v{{ version }}" --locked --force --root tmp/install-check
+    got="$(tmp/install-check/bin/rustyfarian-cli --version)"
+    [ "$got" = "rustyfarian-cli {{ version }}" ] || { echo "release-verify: installed binary says '$got'" >&2; exit 1; }
+    tmp/install-check/bin/rustyfarian-cli --repo tests/fixtures/power list | diff - tests/fixtures/power/list.expected
+    echo "release-verify: $got installed from tag v{{ version }}, list matches the golden"
+
+# create the GitHub release page for vX.Y.Z with the changelog section as body (needs `gh auth login`)
+[group('Release')]
+release-page version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    notes="$(awk -v v="{{ version }}" 'index($0, "## [" v "]") == 1 { on = 1; next } /^## \[/ { on = 0 } on' CHANGELOG.md | sed '/./,$!d')"
+    [ -n "$notes" ] || { echo "release-page: CHANGELOG.md has no [{{ version }}] section" >&2; exit 1; }
+    url="$(gh release create "v{{ version }}" --verify-tag --title "v{{ version }}" --notes "$notes")"
+    echo "release-page: $url created"
+
 # --- Setup ----------------------------------------------------------------
 
 # install what a fresh clone is missing: rust | tools (default: both)
