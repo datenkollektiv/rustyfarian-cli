@@ -191,7 +191,7 @@ release-ci-status:
     mkdir -p tmp
     curl -fsS "https://api.github.com/repos/datenkollektiv/rustyfarian-cli/actions/runs?head_sha=$sha&per_page=20" > tmp/release-ci-status.json
     python3 -I - "$sha" tmp/release-ci-status.json <<'PY'
-    import json, sys
+    import json, sys, urllib.request
     sha, path = sys.argv[1], sys.argv[2]
     wanted = ["CI", "Format", "Clippy", "Audit"]
     latest = {}
@@ -203,6 +203,17 @@ release-ci-status:
         state = "no run" if run is None else (run["conclusion"] or run["status"])
         print(f"{name:8} {sha[:7]} {state}")
         green += state == "success"
+        if run is not None and state == "failure":
+            # Name the failed jobs and steps, and what the runner annotated, so the log need not be opened first.
+            print(f"         {run['html_url']}")
+            for job in json.load(urllib.request.urlopen(run["jobs_url"])).get("jobs", []):
+                if job["conclusion"] != "failure":
+                    continue
+                steps = [s["name"] for s in job.get("steps", []) if s["conclusion"] == "failure"]
+                print(f"         job '{job['name']}' failed in: {', '.join(steps) or 'no step named'}")
+                notes = json.load(urllib.request.urlopen(job["check_run_url"] + "/annotations"))
+                for note in notes:
+                    print(f"           {note['annotation_level']}: {note['message'].splitlines()[0][:200]}")
     print(f"release-ci-status: {green} of {len(wanted)} workflows green on {sha[:7]}")
     sys.exit(0 if green == len(wanted) else 1)
     PY

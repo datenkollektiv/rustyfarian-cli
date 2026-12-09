@@ -42,3 +42,7 @@ Fix: end the generated `Cargo.toml` with an empty `[workspace]` table (as `scrat
 **`tests/bench_config/live.rs` skips a consumer repo whose sibling checkout is absent, so CI never sees a consumer's new `bench/*.toml` keys.**
 The network repo started using the hub step keys `power`, `power_off_s`, `data` and `current`; `list` then failed for it while `just verify` stayed green in CI and in bare clones.
 Fix: pin every new consumer schema case in a committed fixture (as `tests/fixtures/network-hub/` does), and compare the Python loader's `known` step keys with `KNOWN` in `src/bench_config/step.rs` before a release.
+
+**A test that reuses a directory under `target/tmp` across runs passes locally and fails in CI.**
+The family CI caches `target/` and prunes it before saving, so a later run finds the directory half there; the real-cargo canary tests then hit `--keep`'s "not an earlier scratch crate" refusal, all four within 0.01 s.
+Fix: create a fresh directory per run with `tempfile::Builder::tempdir_in(env!("CARGO_TARGET_TMPDIR"))` (as `tests/wave_real_cargo.rs` does), never a fixed name.

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-10
+
 ### Added
 - `detect`: probes every candidate port as the Python client does; `detect <TARGET>` picks a bench board by chip, pinned MAC or USB VID:PID and prints its port
 - `serialport` dependency under an MPL-2.0 licence exception (ADR-011)
