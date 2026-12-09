@@ -207,6 +207,28 @@ fn without_a_waves_directory_it_exits_2_and_names_both_ways() {
 }
 
 #[test]
+fn a_repo_that_is_not_a_directory_exits_2_and_names_the_path() {
+    let missing = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wave/no-such-repo");
+    let _ = fs::remove_dir_all(&missing);
+    let file = repo("repo-is-a-file", "clean").join("Cargo.toml");
+    for (target, with_wave) in [(&missing, true), (&file, true), (&missing, false)] {
+        let mut c = cli();
+        c.args(["wave", "check", "--release", "--repo"])
+            .arg(target)
+            .arg("--waves")
+            .arg(waves());
+        if with_wave {
+            c.args(["--wave", "2026-12"]);
+        }
+        c.assert().code(2).stdout("").stderr(format!(
+            "error: --repo {} is not a directory\n",
+            target.display()
+        ));
+    }
+    assert!(!missing.exists(), "the check must not create the repo");
+}
+
+#[test]
 fn the_ci_checkout_supplies_the_waves_directory() {
     let ci = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wave/ci-checkout");
     let _ = fs::remove_dir_all(&ci);

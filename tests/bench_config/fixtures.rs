@@ -176,3 +176,27 @@ fn the_synthetic_local_file_holds_no_real_macs() {
     let text = std::fs::read_to_string(path).expect("fixture local file");
     assert!(text.contains("aa:bb:cc:00:00:"));
 }
+
+#[test]
+fn network_hub_scenarios_load_with_their_hub_fields() {
+    use rustyfarian_cli::bench_config::{DataSwitch, Power};
+    let cfg = fixture("network-hub");
+    let get = |name: &str| {
+        cfg.scenarios
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap_or_else(|| panic!("scenario {name}"))
+    };
+    let current = get("hub-current");
+    let held = &current.steps[1];
+    assert_eq!(held.duration, Some(10.0));
+    assert_eq!(held.current.expect("current").min_ma, Some(70.0));
+    let off = &current.steps[2];
+    assert_eq!(off.power, Some(Power::Off));
+    assert_eq!(off.current.expect("current").max_ma, Some(30.0));
+    let gate = get("hub-gate");
+    assert_eq!(gate.steps[1].power, Some(Power::Cycle));
+    assert_eq!(gate.steps[1].power_off_s, 2.0);
+    assert_eq!(gate.steps[2].data, Some(DataSwitch::Off));
+    assert_eq!(gate.steps[3].data, Some(DataSwitch::On));
+}

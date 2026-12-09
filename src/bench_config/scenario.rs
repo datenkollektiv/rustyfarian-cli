@@ -5,11 +5,13 @@ use std::path::Path;
 
 use toml::{Table, Value};
 
-use super::format::command;
+use super::format::{command, parse};
 use super::pattern::{compile, group_names, placeholders, resolve};
 use super::step::parse_step;
 use super::value::{number, py_repr};
-use super::{Board, ConfigError, PROBE_FIELDS, ResetMode, Scenario, Step, read_toml, set};
+use super::{
+    Board, ConfigError, DataSwitch, PROBE_FIELDS, Power, ResetMode, Scenario, Step, read_toml, set,
+};
 
 /// A scenario's `setup` or `teardown`: a list of argv lists; empty when absent.
 fn commands(
@@ -52,6 +54,55 @@ fn examples(value: &Value, where_: &str) -> Result<Vec<String>, ConfigError> {
             "{where_}: 'examples' must be a non-empty list of names without '/' or '..'"
         ))),
     }
+}
+
+/// Whether a command's parts use the field `{port}`; `{{` escapes are not fields.
+fn uses_port<'a>(parts: impl Iterator<Item = &'a String>) -> bool {
+    // the text was validated when the step loaded, so a parse error cannot occur here
+    parts
+        .filter_map(|p| parse(p).ok())
+        .flatten()
+        .any(|piece| piece.field.is_some_and(|f| f.name == "port"))
+}
+
+/// `_check_outage`: an `expect` step may not run while the board is powered or data-cut off.
+///
+/// Judged for every mode's selected steps, so `--unattended` cannot drop an "on" partner.
+fn check_outage(steps: &[Step], where_: &str) -> Result<(), ConfigError> {
+    for mode in [None, Some("unattended"), Some("attended")] {
+        let (mut power_off, mut data_off) = (false, false);
+        for (i, step) in steps.iter().enumerate() {
+            // the steps a run in `mode` covers, as `runner.steps_for` selects them
+            if mode.is_some_and(|m| step.needs_person() != (m == "attended")) {
+                continue;
+            }
+            if let Some(p) = step.power {
+                power_off = p == Power::Off;
+            }
+            if let Some(d) = step.data {
+                data_off = d == DataSwitch::Off;
+            }
+            let suffix = mode.map(|m| format!(" ({m} run)")).unwrap_or_default();
+            let n = i + 1;
+            if !step.expect.is_empty() && (power_off || data_off) {
+                let what = if power_off {
+                    "power = \"off\""
+                } else {
+                    "data = \"off\""
+                };
+                return Err(ConfigError::new(format!(
+                    "{where_} step {n}: 'expect' after {what} and before its \"on\" step{suffix}"
+                )));
+            }
+            if (power_off || data_off) && uses_port(step.run.iter().chain(&step.probe)) {
+                let cut = if power_off { "power" } else { "data" };
+                return Err(ConfigError::new(format!(
+                    "{where_} step {n}: `{{port}}` while the board's {cut} is cut; the board has no port then{suffix}"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Load and validate one scenario file; `where_` is its path relative to the repo.
@@ -110,6 +161,7 @@ pub(crate) fn load_scenario(
     if steps.is_empty() {
         return Err(ConfigError::new(format!("{where_}: no [[step]] entries")));
     }
+    check_outage(&steps, where_)?;
     Ok(Scenario {
         name: path
             .file_stem()

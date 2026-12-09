@@ -54,7 +54,7 @@ The wave file names the CLI tag (`[tools] cli`), and the CLI reads the wave file
 ### Output and exit codes
 - A title line, then one line per finding, `<ID> <fail|warn> <file>:<line>: <text>`, sorted by ID and location, then `<n> failed, <m> warnings`; all on stdout, in the prototype's layout.
 - Under `GITHUB_ACTIONS=true`, each finding also prints `::error` or `::warning` with `file`, `line` and `title=wave <ID>`.
-- Exit 0: no failing finding; exit 1: at least one, or a runtime error (`error: …` on stderr); exit 2: usage, no wave files, or an unreadable wave file (ADR-001).
+- Exit 0: no failing finding; exit 1: at least one, or a runtime error (`error: …` on stderr); exit 2: usage (including a `--repo` that is not a directory), no wave files, or an unreadable wave file (ADR-001).
 - `canary` runs `cargo` as a subprocess from its scratch directory, so the calling repo's `.cargo/config.toml` or toolchain file does not reach it; a `--keep DIR` inside a repo still picks up that repo's.
 
 ## Consequences

@@ -1,0 +1,7 @@
+[commands]
+build = ["just", "build-example", "{example}"]
+flash = ["env", "ESPFLASH_PORT={port}", "just", "flash", "{example}"]
+
+[boards.c6]
+chip = "esp32c6"
+name = "ESP32-C6-DevKitC-1 (WS2812 on GPIO8)"
