@@ -81,7 +81,10 @@ pub fn check(args: WaveCheckArgs, top_repo: Option<PathBuf>) -> anyhow::Result<E
         return Ok(ExitCode::from(EXIT_CONFIG));
     }
     let current = waves.current().unwrap_or_default();
-    if name != current {
+    if args.release && wave.is_draft() {
+        let text = format!("wave {name} is a draft; nothing releases on a draft");
+        report.push(Finding::fail("W11", "Cargo.toml", text));
+    } else if name != current {
         let text = format!("on wave {name}, current is {current}");
         report.push(if args.release {
             Finding::fail("W11", "Cargo.toml", text)

@@ -37,7 +37,8 @@ rustyfarian-cli wave canary [--waves DIR] [--wave NAME] [--patch CRATE=PATH]... 
   - a single off-wave copy in the canary names no requirer; only a duplicated crate does;
   - "a workspace declares a wave crate once" is not enforced;
   - W11 fires on any wave other than the current one, also one ahead of it;
-  - when every wave is a draft, the newest draft is current.
+  - when every wave is a draft, the newest draft is current;
+  - under `--release` a declared draft fails W11 with "wave <name> is a draft; nothing releases on a draft" instead of the not-current finding, as `wave-check.py:364` does.
 
 ## Known differences from the prototype
 Each is reported again in the parity run when it shows.
