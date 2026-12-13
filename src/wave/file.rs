@@ -45,7 +45,7 @@ impl Wave {
         self.bad_req.clone().map_or(Ok(()), |m| Err(WaveError(m)))
     }
 
-    fn is_draft(&self) -> bool {
+    pub fn is_draft(&self) -> bool {
         self.status.as_deref() == Some("draft")
     }
 }

@@ -155,6 +155,71 @@ fn each_fixture_prints_the_prototypes_report_and_exit_code() {
     }
 }
 
+/// A scratch waves directory under `target/tmp` holding the named fixture wave files verbatim.
+fn scratch_waves(prefix: &str, files: &[&str]) -> tempfile::TempDir {
+    let dir = tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("tempdir");
+    for file in files {
+        fs::copy(waves().join(file), dir.path().join(file)).expect("copy wave file");
+    }
+    dir
+}
+
+/// Rewrites `file` in place, asserting that `from` was there to be replaced.
+fn rewrite(file: &Path, from: &str, to: &str) {
+    let text = fs::read_to_string(file).expect("read");
+    assert!(text.contains(from), "{} lacks {from:?}", file.display());
+    fs::write(file, text.replace(from, to)).expect("write");
+}
+
+#[test]
+fn a_draft_wave_newer_than_the_open_one_fails_the_release_gate_as_a_draft() {
+    let waves_dir = scratch_waves("draft-newer-", &["2026-11.toml", "2026-12.toml"]);
+    let draft = waves_dir.path().join("2026-12b.toml");
+    fs::copy(waves().join("2026-12.toml"), &draft).expect("copy");
+    rewrite(&draft, "name = \"2026-12\"", "name = \"2026-12b\"");
+    rewrite(&draft, "status = \"open\"", "status = \"draft\"");
+    let dir = repo("draft-newer", "clean");
+    rewrite(
+        &dir.join("Cargo.toml"),
+        "wave = \"2026-12\"",
+        "wave = \"2026-12b\"",
+    );
+    cli()
+        .args(["wave", "check", "--repo"])
+        .arg(&dir)
+        .arg("--waves")
+        .arg(waves_dir.path())
+        .arg("--release")
+        .assert()
+        .code(1)
+        .stdout("wave check: clean against 2026-12b (release gate)\n  W11 fail Cargo.toml: wave 2026-12b is a draft; nothing releases on a draft\n  1 failed, 0 warnings\n")
+        .stderr("");
+}
+
+#[test]
+fn when_every_wave_is_a_draft_the_release_gate_still_fails() {
+    let waves_dir = scratch_waves("all-draft-", &["2026-12.toml"]);
+    rewrite(
+        &waves_dir.path().join("2026-12.toml"),
+        "status = \"open\"",
+        "status = \"draft\"",
+    );
+    let dir = repo("all-draft", "clean");
+    cli()
+        .args(["wave", "check", "--repo"])
+        .arg(&dir)
+        .arg("--waves")
+        .arg(waves_dir.path())
+        .arg("--release")
+        .assert()
+        .code(1)
+        .stdout("wave check: clean against 2026-12 (release gate)\n  W11 fail Cargo.toml: wave 2026-12 is a draft; nothing releases on a draft\n  1 failed, 0 warnings\n")
+        .stderr("");
+}
+
 #[test]
 fn an_unknown_wave_names_the_directory_as_given() {
     let out = check("unknown-wave", "clean", &["--wave", "2099-01"])

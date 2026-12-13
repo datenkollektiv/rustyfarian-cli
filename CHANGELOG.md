@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- `wave check --release` now fails W11 when the declared wave is a draft, also when every wave is a draft
+
 ## [0.2.0] - 2026-12-10
 
 ### Added
