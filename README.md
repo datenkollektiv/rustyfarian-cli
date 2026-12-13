@@ -91,6 +91,15 @@ From a local checkout, `just install` installs the working tree into `~/.cargo/b
 It refuses several matching boards, and an explicit `--port` whose USB identity differs from the board's `usb_id`.
 Exit codes: 0 found, 1 no board, an ambiguous match or espflash missing, 2 bad config or usage.
 
+## Erase a partition
+
+`board erase-parts <LABEL> --chip <CHIP> [--partition-table FILE] [--port PORT] [--expect-offset N --expect-size N] [--dry-run]` erases one partition, e.g. `nvs`, with `espflash erase-region`, using the offset and size read once from the table (blank, `K`/`M`-suffixed, zero, non-4 KiB-aligned or beyond-32-bit values are refused).
+The label must match one row of the table (default `./partitions.csv`) exactly; `nvs` never matches `nvs_keys`.
+With `--expect-offset` and `--expect-size` (hex `0x...` or decimal, both or neither), a row at another place is refused.
+The port is `--port`, else `ESPFLASH_PORT`, else the only USB serial port; none or several are refused before espflash runs.
+`--dry-run` does every check and prints the espflash command (arguments with spaces shell-quoted) without running it.
+Exit codes: 0 erased, espflash's own code on its failure, 1 refused or a runtime error, 2 usage.
+
 ## Remote bench
 
 `board save-image` and `submit` put a board on a remote bench host.
@@ -117,6 +126,36 @@ Exit codes of `submit`:
 
 Trust follows [ADR-010](docs/adr/010-bench-client-transport.md): `https://` trusts exactly the certificate in `RUSTYFARIAN_BENCH_CA`, never the OS store or public roots.
 Text from the bench host is shown with control characters as `?`; the job log drops ANSI colour and cursor sequences and keeps newlines and tabs.
+
+## Provisioning portal
+
+`portal open` and `portal submit` put a fresh device on the network through its setup access point.
+`portal open (<SUFFIX> | --ssid NAME) [--prefix Rustyfarian] [--psk] [--wifi-device DEV] [--url URL]` joins the access point `<prefix>-XXXX` with `networksetup` (macOS) or `nmcli` (Linux) and waits until the portal answers.
+Take the four hex digits from the device's screen or boot log; the CLI never derives them from a MAC, because esp-hal and IDF firmware use different MAC bytes.
+A name or prefix must not start with `-`; `--wifi-device` is used on macOS only.
+`portal submit [--url URL] [--wifi-ssid S] [--mqtt-uri U] [--mqtt-user U] [--mqtt-client C] [--ota-url U] [--dev-name N] [--mqtt-user-from-dev-name]` reads the portal's form and posts only the fields it has.
+Each value comes from its flag, else its variable (set counts, even empty), else the form's prefill.
+Secrets come from their variable, else a no-echo prompt; never from flags or files.
+A password inside `--mqtt-uri` is hidden in what is shown and scrubbed from a rejection text, but prefer `PORTAL_MQTT_PASS`.
+The URL (default `http://192.168.4.1`) must be plain `http://` to a private, link-local or loopback IPv4 address ([ADR-013](docs/adr/013-portal-secrets-and-transport.md)).
+
+| Variable | Meaning |
+|:---------|:--------|
+| `PORTAL_PSK` | Access point passphrase for `portal open --psk`; it goes on the argv of `networksetup` or `nmcli` |
+| `PORTAL_WIFI_DEVICE` | macOS Wi-Fi device when `--wifi-device` is not given; an empty value counts as unset |
+| `PORTAL_WIFI_SSID`, `PORTAL_MQTT_URI`, `PORTAL_MQTT_USER`, `PORTAL_MQTT_CLIENT`, `PORTAL_OTA_URL`, `PORTAL_DEV_NAME` | Form values when the flag is not given |
+| `PORTAL_WIFI_PASS`, `PORTAL_MQTT_PASS`, `PORTAL_DDI_TOKEN` | Secrets, asked only when the form has the field; never printed |
+
+Exit codes of `submit`:
+
+| Code | Meaning |
+|-----:|:--------|
+| 0 | Saved; the device restarts and joins the Wi-Fi |
+| 1 | Rejected form, nonce refused (run again), an unexpected answer or a runtime error |
+| 2 | Usage |
+| 3 | The portal session is already finished, or the outcome is unknown after the form was sent; check the device joined before running again |
+
+`portal open` exits 0 when the portal answers, 1 on an error and 2 on usage.
 
 ## Wave check
 

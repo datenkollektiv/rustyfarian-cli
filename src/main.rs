@@ -11,6 +11,8 @@ mod fleet;
 mod host;
 mod list;
 mod monitor;
+mod partitions;
+mod portal;
 mod proc;
 mod ramdisk;
 mod submit;
@@ -25,7 +27,7 @@ use clap::{CommandFactory as _, Parser};
 
 use cli::{
     BoardCommand, BuildOpts, BundlesCommand, Cli, Command, FleetCommand, HostCommand,
-    RamdiskCommand, TargetsCommand, WaveCommand,
+    PortalCommand, RamdiskCommand, TargetsCommand, WaveCommand,
 };
 
 fn main() -> ExitCode {
@@ -37,13 +39,17 @@ fn main() -> ExitCode {
 }
 
 /// The one place an error becomes an exit code. A `FleetError` carries its class (3 unreachable,
-/// 4 credentials, 1 other); a broken pipe on stdout means the reader left, which is no failure;
-/// everything else is 1. Usage errors (2) never get here: clap exits for them.
+/// 4 credentials, 1 other); a `PortalError` its own (1, or 3 when the outcome is unknown); a
+/// broken pipe on stdout means the reader left, which is no failure; everything else is 1. Usage
+/// errors (2) never get here: clap exits for them.
 fn failure_exit(err: &anyhow::Error) -> ExitCode {
     if reader_left(err) {
         return ExitCode::SUCCESS;
     }
     eprintln!("error: {err:#}");
+    if let Some(e) = err.downcast_ref::<portal::PortalError>() {
+        return ExitCode::from(e.exit_code());
+    }
     match err.downcast_ref::<fleet::FleetError>() {
         Some(e) => ExitCode::from(e.exit_code()),
         None => ExitCode::FAILURE,
@@ -126,6 +132,25 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             partition_table,
             bootloader,
             output,
+        }),
+        Command::Board {
+            command:
+                BoardCommand::ErasePart {
+                    label,
+                    chip,
+                    partition_table,
+                    port,
+                    expect_offset,
+                    expect_size,
+                    dry_run,
+                },
+        } => board::erase_parts(board::ErasePartsArgs {
+            label,
+            chip,
+            partition_table,
+            port,
+            expect: expect_offset.zip(expect_size),
+            dry_run,
         }),
         Command::Board {
             command: BoardCommand::Build { build },
@@ -311,6 +336,12 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Wave {
             command: WaveCommand::Canary(args),
         } => wave_cmd::canary(args),
+        Command::Portal {
+            command: PortalCommand::Open(args),
+        } => portal::open(args),
+        Command::Portal {
+            command: PortalCommand::Submit(args),
+        } => portal::submit(args),
         other => anyhow::bail!("{} is not implemented yet", other.name()),
     }
 }

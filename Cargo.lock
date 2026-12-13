@@ -838,6 +838,7 @@ dependencies = [
  "fancy-regex",
  "getrandom 0.4.3",
  "indexmap",
+ "libc",
  "percent-encoding",
  "predicates",
  "rcgen",

@@ -54,6 +54,25 @@ pub fn warn_to(stream: Stream, msg: &str) {
     emit(stream, "!", "33", msg);
 }
 
+/// Asks for a secret without echo, on the terminal itself (`/dev/tty`, not stdin), so it works
+/// while stdout or stdin is a pipe. Secrets never come from flags: the caller reads `env_name`
+/// first and asks only when that is unset. When the prompt cannot be read (no terminal, Ctrl-D)
+/// the error names `env_name` and the error kind, never the input.
+#[cfg(unix)]
+pub fn prompt_secret(prompt: &str, env_name: &str) -> anyhow::Result<String> {
+    rpassword::prompt_password(prompt).map_err(|e| {
+        anyhow::anyhow!(
+            "{env_name} is not set and the prompt could not be read ({}); set {env_name}",
+            e.kind()
+        )
+    })
+}
+
+#[cfg(not(unix))]
+pub fn prompt_secret(_prompt: &str, env_name: &str) -> anyhow::Result<String> {
+    anyhow::bail!("{env_name} is not set; set it (the prompt is unix-only)")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

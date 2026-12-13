@@ -36,3 +36,7 @@ assert_cmd = "2"
 predicates = "3"
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+# `setsid` for the portal tests: a child without a controlling terminal cannot open /dev/tty.
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"

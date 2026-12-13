@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- `board erase-parts`: erases one partition by label from the partition table with `espflash erase-region` on the offset and size read once from the table (so the file cannot change between check and erase; blank, `K`/`M`-suffixed, zero, unaligned and beyond-32-bit rows are refused), on a strictly chosen port, with an optional offset and size guard and `--dry-run`
+- `portal open`: joins a device's setup access point by SSID suffix or `--ssid` with `networksetup` or `nmcli`, then waits for its portal
+- `portal submit`: fills the setup portal's form from flags, `PORTAL_*` variables and the form's prefill, posts it and maps the answer to exit codes 0, 1 and 3
+- Portal secrets from env or a no-echo prompt only, and plain http only to a private, link-local or loopback IPv4 literal (ADR-013)
+
 ### Fixed
 - `wave check --release` now fails W11 when the declared wave is a draft, also when every wave is a draft
 

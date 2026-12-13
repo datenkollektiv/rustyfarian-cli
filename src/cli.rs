@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 use crate::flash::{Chip, Stack};
+use crate::portal::PortalUrl;
 
 #[derive(Parser)]
 #[command(version, about, arg_required_else_help = true)]
@@ -47,6 +48,11 @@ pub enum Command {
     Wave {
         #[command(subcommand)]
         command: WaveCommand,
+    },
+    /// Device provisioning through its setup portal: join the access point, submit the form
+    Portal {
+        #[command(subcommand)]
+        command: PortalCommand,
     },
 }
 
@@ -265,6 +271,20 @@ pub struct WaveCheckArgs {
     pub release: bool,
 }
 
+/// The longest partition label ESP-IDF allows.
+const MAX_LABEL_BYTES: usize = 16;
+
+/// A partition label as ESP-IDF allows: 1 to 16 bytes, ASCII graphic, and no comma (the CSV separator).
+fn parse_label(s: &str) -> Result<String, String> {
+    if s.is_empty() || s.len() > MAX_LABEL_BYTES {
+        return Err(format!("must be 1 to {MAX_LABEL_BYTES} bytes long"));
+    }
+    if !s.bytes().all(|b| b.is_ascii_graphic() && b != b',') {
+        return Err("must be printable ASCII without spaces or commas".to_string());
+    }
+    Ok(s.to_string())
+}
+
 #[derive(Subcommand)]
 pub enum BoardCommand {
     /// Show chip and flash info of the attached board
@@ -338,6 +358,47 @@ pub enum BoardCommand {
         #[arg(long, value_name = "FILE")]
         output: PathBuf,
     },
+    /// Erase one named partition of the attached board: wraps `espflash erase-region`
+    ///
+    /// LABEL is looked up in the partition table (--partition-table, default
+    /// ./partitions.csv) by exact, case-sensitive name: `nvs` never matches `nvs_keys`, and a
+    /// label that is missing or listed twice is refused. The table is read once and only the
+    /// row's offset and size go to espflash (`erase-region`), so the file cannot change
+    /// between the check and the erase. A blank, suffixed (24K), non-numeric, zero, 4 KiB
+    /// unaligned offset or size is refused, and so is an end beyond 32 bits. --chip is required and passed on, so a
+    /// different attached board fails instead of being erased. With --expect-offset and
+    /// --expect-size (both, decimal or 0x-hex) the row must match exactly, else nothing runs;
+    /// without them a note says no location check was made. The port is `--port`, else
+    /// ESPFLASH_PORT, else the single USB serial port; no port or several is refused and
+    /// espflash is never started. --dry-run does every check, prints the espflash command
+    /// line on stdout and runs nothing.
+    ///
+    /// Exit codes: 0 success or dry run; espflash's own code if it fails; 1 refusal or
+    /// runtime error; 2 bad usage.
+    #[command(name = "erase-parts")]
+    ErasePart {
+        /// Partition name, 1 to 16 printable ASCII characters, no comma
+        #[arg(value_name = "LABEL", value_parser = parse_label)]
+        label: String,
+        /// Chip of the attached board
+        #[arg(long, value_enum)]
+        chip: Chip,
+        /// Partition table CSV [default: ./partitions.csv]
+        #[arg(long, value_name = "FILE")]
+        partition_table: Option<PathBuf>,
+        /// Serial port; wins over ESPFLASH_PORT and detection
+        #[arg(long)]
+        port: Option<PathBuf>,
+        /// Refuse unless the table puts LABEL at this offset (decimal or 0x-hex); needs --expect-size
+        #[arg(long, value_name = "N", value_parser = crate::partitions::parse_number, requires = "expect_size")]
+        expect_offset: Option<u64>,
+        /// Refuse unless the table gives LABEL this size (decimal or 0x-hex); needs --expect-offset
+        #[arg(long, value_name = "N", value_parser = crate::partitions::parse_number, requires = "expect_offset")]
+        expect_size: Option<u64>,
+        /// Run every check and print the espflash command line, but do not run it
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Show the board's serial log: wraps `espflash monitor`
     ///
     /// Runs `--non-interactive` (plain log, no key handling) unless `--interactive` is
@@ -361,6 +422,117 @@ pub enum BoardCommand {
         #[arg(long, conflicts_with_all = ["seconds", "output"])]
         interactive: bool,
     },
+}
+
+const PORTAL_OPEN_AFTER_HELP: &str = "\
+Environment:
+  PORTAL_PSK           the access point's passphrase for --psk (set, even empty, wins; else a
+                       no-echo prompt on the terminal; never a flag or a file)
+  PORTAL_WIFI_DEVICE   macOS Wi-Fi device, when --wifi-device is not given
+
+The passphrase goes on the argv of networksetup or nmcli, so `ps` shows it while that tool runs:
+an accepted exception. This machine leaves its current Wi-Fi network until the device restarts.
+
+Exit codes:
+  0  joined, and the portal answers
+  1  the join failed, the portal does not answer, or another runtime error
+  2  bad usage";
+
+const PORTAL_SUBMIT_AFTER_HELP: &str = "\
+Reads the portal's form, then posts only the fields it has. A value comes from its flag, else its
+variable (set, even empty), else the form's prefill; wifi_ssid, and mqtt_uri when the form has
+it, must end non-empty. Secrets (wifi_pass, mqtt_pass, ddi_token) come from their variable, else a
+no-echo prompt, and only when the form has the field; they are never shown. The nonce stays secret.
+
+Environment:
+  PORTAL_WIFI_SSID, PORTAL_MQTT_URI, PORTAL_MQTT_USER, PORTAL_MQTT_CLIENT, PORTAL_OTA_URL,
+  PORTAL_DEV_NAME      the matching flag's default
+  PORTAL_WIFI_PASS, PORTAL_MQTT_PASS, PORTAL_DDI_TOKEN   the secrets
+
+Exit codes:
+  0  saved: the device restarts and joins the network
+  1  nothing changed: the portal is unreachable or rejected the form (400, 403), or another error
+  2  bad usage
+  3  outcome unknown: the portal says its session is finished (409), or the request was sent and
+     no answer came; the device may have saved. Check that it joined before running again.
+     Never retried.";
+
+#[derive(Subcommand)]
+pub enum PortalCommand {
+    /// Join a device's setup access point and wait for its portal: `networksetup` or `nmcli`
+    ///
+    /// The access point is <PREFIX>-<SUFFIX> (prefix Rustyfarian) or the whole name with --ssid.
+    /// SUFFIX is never derived from a MAC address: the digits differ by firmware (esp-hal uses
+    /// the last two bytes of the base MAC, IDF the base MAC plus one). Use the four hex digits
+    /// the device's screen or boot log shows. The portal is then polled for a short while.
+    #[command(after_help = PORTAL_OPEN_AFTER_HELP)]
+    Open(PortalOpenArgs),
+    /// Fill in and post the setup portal's form (joined with `portal open` first)
+    ///
+    /// Run `portal open` first: the form is read from the device's own network.
+    #[command(after_help = PORTAL_SUBMIT_AFTER_HELP)]
+    Submit(PortalSubmitArgs),
+}
+
+#[derive(clap::Args)]
+pub struct PortalOpenArgs {
+    /// Last four hex digits of the access point name, as the device shows them (not from a MAC)
+    #[arg(
+        value_name = "SUFFIX",
+        value_parser = crate::portal::parse_suffix,
+        required_unless_present = "ssid",
+        conflicts_with = "ssid"
+    )]
+    pub suffix: Option<String>,
+    /// The whole access point name instead of PREFIX-SUFFIX (1 to 32 bytes, used as given)
+    #[arg(long, value_name = "NAME", value_parser = crate::portal::parse_ssid)]
+    pub ssid: Option<String>,
+    /// Name before -SUFFIX
+    #[arg(
+        long,
+        value_name = "PREFIX",
+        default_value = "Rustyfarian",
+        value_parser = crate::portal::parse_prefix,
+        conflicts_with = "ssid"
+    )]
+    pub prefix: String,
+    /// The access point has a passphrase: asked for (no echo) unless PORTAL_PSK is set
+    #[arg(long)]
+    pub psk: bool,
+    /// macOS Wi-Fi device [default: $PORTAL_WIFI_DEVICE, else the "Wi-Fi" hardware port]
+    #[arg(long, value_name = "DEV")]
+    pub wifi_device: Option<String>,
+    /// The portal's address: plain http to a private, link-local or loopback IPv4 address
+    #[arg(long, value_name = "URL", default_value = "http://192.168.4.1", value_parser = crate::portal::parse_url)]
+    pub url: PortalUrl,
+}
+
+#[derive(clap::Args)]
+pub struct PortalSubmitArgs {
+    /// The portal's address: plain http to a private, link-local or loopback IPv4 address
+    #[arg(long, value_name = "URL", default_value = "http://192.168.4.1", value_parser = crate::portal::parse_url)]
+    pub url: PortalUrl,
+    /// Wi-Fi network the device joins [default: $PORTAL_WIFI_SSID, else the form's value]
+    #[arg(long, value_name = "SSID")]
+    pub wifi_ssid: Option<String>,
+    /// MQTT broker URI [default: $PORTAL_MQTT_URI, else the form's value]
+    #[arg(long, value_name = "URI")]
+    pub mqtt_uri: Option<String>,
+    /// MQTT user [default: $PORTAL_MQTT_USER, else the form's value]
+    #[arg(long, value_name = "USER")]
+    pub mqtt_user: Option<String>,
+    /// MQTT client id [default: $PORTAL_MQTT_CLIENT, else the form's value]
+    #[arg(long, value_name = "ID")]
+    pub mqtt_client: Option<String>,
+    /// OTA update URL [default: $PORTAL_OTA_URL, else the form's value]
+    #[arg(long, value_name = "URL")]
+    pub ota_url: Option<String>,
+    /// Device name [default: $PORTAL_DEV_NAME, else the form's value]
+    #[arg(long, value_name = "NAME")]
+    pub dev_name: Option<String>,
+    /// When the form has mqtt_user and it ends empty, use the device name
+    #[arg(long)]
+    pub mqtt_user_from_dev_name: bool,
 }
 
 #[derive(Subcommand)]
@@ -789,6 +961,7 @@ impl Command {
             Command::Board { .. } => "board",
             Command::Fleet { .. } => "fleet",
             Command::Wave { .. } => "wave",
+            Command::Portal { .. } => "portal",
         }
     }
 }
