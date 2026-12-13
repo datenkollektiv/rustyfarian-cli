@@ -134,14 +134,18 @@ fn espflash_args(port: Option<&Path>) -> Vec<std::ffi::OsString> {
     args
 }
 
+/// The device directory to scan: `RUSTYFARIAN_DEV_DIR` (test hook), else `/dev`.
+fn dev_dir() -> PathBuf {
+    match std::env::var_os("RUSTYFARIAN_DEV_DIR") {
+        Some(d) if !d.is_empty() => PathBuf::from(d),
+        _ => PathBuf::from("/dev"),
+    }
+}
+
 /// Pick the port from the environment and print the advice note, if any, on stderr.
 pub(crate) fn select_port() -> PortChoice {
     let port_env = std::env::var_os("ESPFLASH_PORT");
-    let dev_dir = match std::env::var_os("RUSTYFARIAN_DEV_DIR") {
-        Some(d) if !d.is_empty() => PathBuf::from(d),
-        _ => PathBuf::from("/dev"),
-    };
-    let choice = choose_port(port_env.as_deref(), Os::current(), &dev_dir);
+    let choice = choose_port(port_env.as_deref(), Os::current(), &dev_dir());
     if let Some(note) = advice(&choice) {
         eprintln!("{note}");
     }
@@ -259,10 +263,135 @@ pub fn info() -> anyhow::Result<ExitCode> {
     exit_code(status)
 }
 
+/// Strict port choice for a destructive command: exactly one port or an error; there is no
+/// "let espflash scan" fallback. `explicit` (`--port`) wins over `ESPFLASH_PORT`.
+fn strict_port(
+    explicit: Option<&Path>,
+    espflash_port: Option<&OsStr>,
+    os: Os,
+    dev_dir: &Path,
+) -> anyhow::Result<PathBuf> {
+    let over = explicit.map(Path::as_os_str).or(espflash_port);
+    match choose_port(over, os, dev_dir) {
+        PortChoice::Explicit(p) | PortChoice::Single(p) => Ok(p),
+        PortChoice::Zero => anyhow::bail!(
+            "no USB serial port detected; connect the board or pass --port (or set ESPFLASH_PORT)"
+        ),
+        PortChoice::Several(ports) => {
+            let list: Vec<String> = ports.iter().map(|p| p.display().to_string()).collect();
+            anyhow::bail!(
+                "several USB serial ports detected ({}); pass --port or set ESPFLASH_PORT to choose one",
+                list.join(", ")
+            )
+        }
+    }
+}
+
+/// One argument as a POSIX shell would need it: single-quoted when it has anything but
+/// plain path characters, so the `--dry-run` line can be pasted.
+fn shell_quote(arg: &str) -> String {
+    let plain = !arg.is_empty()
+        && arg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:=+@%".contains(c));
+    if plain {
+        arg.to_string()
+    } else {
+        format!("'{}'", arg.replace('\'', "'\\''"))
+    }
+}
+
+/// What `board erase-parts` was asked to do.
+pub struct ErasePartsArgs {
+    pub label: String,
+    pub chip: crate::flash::Chip,
+    pub partition_table: Option<PathBuf>,
+    pub port: Option<PathBuf>,
+    /// `(offset, size)` the table row must match, when given.
+    pub expect: Option<(u64, u64)>,
+    pub dry_run: bool,
+}
+
+/// Erase one named partition with `espflash erase-region`, using the offset and size parsed
+/// once from the table we read (espflash never sees the file, so it cannot change under us).
+/// The table, the region, the guard and the port are all checked first; any refusal returns
+/// before espflash is spawned.
+pub fn erase_parts(args: ErasePartsArgs) -> anyhow::Result<ExitCode> {
+    use crate::partitions::{self, PartitionError};
+
+    let defaulted = args.partition_table.is_none();
+    let given = args
+        .partition_table
+        .unwrap_or_else(|| PathBuf::from("partitions.csv"));
+    let unreadable = |reason: String| PartitionError::TableUnreadable {
+        path: given.display().to_string(),
+        reason,
+        hint: defaulted,
+    };
+    let table = std::fs::read_to_string(&given).map_err(|e| unreadable(e.to_string()))?;
+
+    let row = partitions::locate(&table, &args.label)?;
+    let region = partitions::resolve(&args.label, &row)?;
+    match args.expect {
+        Some((offset, size)) => partitions::check_guard(&args.label, &row, &region, offset, size)?,
+        None => eprintln!(
+            "note: no --expect-offset/--expect-size given; \"{}\" is erased without a location check",
+            args.label
+        ),
+    }
+
+    let port = strict_port(
+        args.port.as_deref(),
+        std::env::var_os("ESPFLASH_PORT").as_deref(),
+        Os::current(),
+        &dev_dir(),
+    )?;
+
+    let argv: Vec<std::ffi::OsString> = vec![
+        "erase-region".into(),
+        "--chip".into(),
+        args.chip.mcu().into(),
+        "--port".into(),
+        port.into_os_string(),
+        format!("{:#x}", region.offset).into(),
+        format!("{:#x}", region.size).into(),
+    ];
+    if args.dry_run {
+        let shown: Vec<String> = argv
+            .iter()
+            .map(|a| shell_quote(&a.to_string_lossy()))
+            .collect();
+        let mut out = io::stdout().lock();
+        writeln!(out, "espflash {}", shown.join(" ")).context("failed to write to stdout")?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let status = crate::proc::command("espflash")
+        .args(&argv)
+        .env("ESPFLASH_SKIP_UPDATE_CHECK", "true")
+        .status()
+        .map_err(spawn_error)?;
+    if status.success() {
+        eprintln!(
+            "erased partition \"{}\" (offset {:#x}, size {:#x})",
+            args.label, region.offset, region.size
+        );
+    }
+    exit_code(status)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn shell_quote_leaves_paths_and_quotes_the_rest() {
+        assert_eq!(shell_quote("/dev/cu.usbmodem1"), "/dev/cu.usbmodem1");
+        assert_eq!(shell_quote("a b"), "'a b'");
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
+        assert_eq!(shell_quote(""), "''");
+    }
 
     /// Per-test directory under the system temp dir, removed on drop.
     struct Dir(PathBuf);
