@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `portal open`: joins a device's setup access point by SSID suffix or `--ssid` with `networksetup` or `nmcli`, then waits for its portal
 - `portal submit`: fills the setup portal's form from flags, `PORTAL_*` variables and the form's prefill, posts it and maps the answer to exit codes 0, 1 and 3
 - Portal secrets from env or a no-echo prompt only, and plain http only to a private, link-local or loopback IPv4 literal (ADR-013)
+- `portal psk`: generates a board's setup-portal password, keeps it in a sops-encrypted store keyed by the board's MAC and writes the `portal_psk` sector with espflash, with a read-back, a reconcile step for an interrupted run and `--dry-run`; it refuses a store directory that is not yours or is group- or world-writable, and a partition row that is unaligned or out of range (ADR-014)
 
 ### Fixed
 - `wave check --release` now fails W11 when the declared wave is a draft, also when every wave is a draft

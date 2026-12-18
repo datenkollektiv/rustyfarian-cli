@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
+use crate::board::IdMac;
 use crate::flash::{Chip, Stack};
 use crate::portal::PortalUrl;
 
@@ -472,6 +473,72 @@ pub enum PortalCommand {
     /// Run `portal open` first: the form is read from the device's own network.
     #[command(after_help = PORTAL_SUBMIT_AFTER_HELP)]
     Submit(PortalSubmitArgs),
+    /// Give one board its own portal password: store it with sops, write it to `portal_psk`
+    ///
+    /// Makes a random 24-character password, files it as `pending_password` in the sops store
+    /// under the board's full MAC, writes the 4096-byte `RCPK` record to the `portal_psk`
+    /// partition with `espflash write-bin`, reads the sector back, and only then makes the
+    /// password the entry's `ap_password`. The sector's offset comes from --partition-table (its
+    /// `portal_psk` row must be 0x1000 long); unless --no-board-table the board's own table at
+    /// 0x8000 must agree. --chip is required and passed on, so another chip is refused. The port
+    /// is --port, else ESPFLASH_PORT, else the single USB serial port; none or several is
+    /// refused. The MAC is read again before every step that changes something. --dry-run does
+    /// the local checks and the port choice, prints each step, and touches neither the board,
+    /// sops nor the store.
+    #[command(after_help = PORTAL_PSK_AFTER_HELP)]
+    Psk(PortalPskArgs),
+}
+
+const PORTAL_PSK_AFTER_HELP: &str = "\
+The password never reaches an argument, an environment variable, stdout, stderr or a log: sops
+gets it on stdin, and output of sops or espflash is shown with it replaced by ***.
+PORTAL_PSK is not read by this command. Needs `sops` (with a working key for the store) and
+`espflash` on PATH.
+
+Temp files: the sector and the sectors read back from the board hold the password in clear text.
+They live in a private directory (rustyfarian-portal-psk-*, mode 700, files 600) of the system
+temp directory, removed on exit, Ctrl-C, SIGTERM and SIGHUP (a closed terminal). A second signal
+ends the run at once, and a kill or a power cut ends it too; all three leave the directory and the
+store lock behind. The next run removes such directories once they are older than an hour; the
+lock is removed by hand.
+
+Exit codes:
+  0  written, read back and stored
+  1  refused or failed before a usable pending_password was stored or found, or the store holds
+     a corrupt password for this board (correct it first): the board was not written
+  2  bad usage
+  3  a usable pending_password is on file (the new password, or an earlier run's that
+     reconciliation found), and something failed or was interrupted: the next run reconciles it
+espflash's and sops's own exit codes are never passed through.";
+
+#[derive(clap::Args, Debug)]
+pub struct PortalPskArgs {
+    /// Chip of the attached board
+    #[arg(long, value_enum)]
+    pub chip: Chip,
+    /// Partition table CSV with the `portal_psk` row [default: ./partitions.csv]
+    #[arg(long, value_name = "CSV")]
+    pub partition_table: Option<PathBuf>,
+    /// The sops-encrypted store [default: shared-secrets/portal-psk.yaml]
+    #[arg(long, value_name = "FILE")]
+    pub store: Option<PathBuf>,
+    /// Name before the four digits of the device id kept in the store (a label; the entry's key
+    /// is the full MAC) [default: the four digits alone]
+    #[arg(long, value_name = "PREFIX", value_parser = crate::portal::parse_prefix)]
+    pub prefix: Option<String>,
+    /// Which MAC the four digits come from: `softap` is the base MAC with byte 5 plus one, `base`
+    /// keeps bytes 4 and 5 as they are
+    #[arg(long, value_enum, default_value_t = IdMac::Softap)]
+    pub(crate) id_mac: IdMac,
+    /// esp-hal tier: the board has no partition table at 0x8000, skip that check
+    #[arg(long)]
+    pub no_board_table: bool,
+    /// Serial port; wins over ESPFLASH_PORT and detection (none or several is refused)
+    #[arg(long)]
+    pub port: Option<PathBuf>,
+    /// Run the local checks and the port choice, print each step, and touch nothing
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(clap::Args)]

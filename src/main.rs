@@ -342,6 +342,9 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Portal {
             command: PortalCommand::Submit(args),
         } => portal::submit(args),
+        Command::Portal {
+            command: PortalCommand::Psk(args),
+        } => portal::run_psk(args),
         other => anyhow::bail!("{} is not implemented yet", other.name()),
     }
 }

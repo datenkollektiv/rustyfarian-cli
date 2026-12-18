@@ -135,7 +135,7 @@ fn espflash_args(port: Option<&Path>) -> Vec<std::ffi::OsString> {
 }
 
 /// The device directory to scan: `RUSTYFARIAN_DEV_DIR` (test hook), else `/dev`.
-fn dev_dir() -> PathBuf {
+pub(crate) fn dev_dir() -> PathBuf {
     match std::env::var_os("RUSTYFARIAN_DEV_DIR") {
         Some(d) if !d.is_empty() => PathBuf::from(d),
         _ => PathBuf::from("/dev"),
@@ -187,7 +187,7 @@ pub(crate) fn exit_code(status: ExitStatus) -> anyhow::Result<ExitCode> {
 }
 
 /// The value of the first line starting `MAC address:` in `espflash board-info` output.
-fn mac_from_board_info(output: &str) -> Option<&str> {
+pub(crate) fn mac_from_board_info(output: &str) -> Option<&str> {
     output
         .lines()
         .find_map(|l| l.strip_prefix("MAC address:"))
@@ -195,7 +195,7 @@ fn mac_from_board_info(output: &str) -> Option<&str> {
 }
 
 /// Validate six colon-separated hex bytes; returns the lowercased MAC.
-fn normalise_mac(value: &str) -> anyhow::Result<String> {
+pub(crate) fn normalise_mac(value: &str) -> anyhow::Result<String> {
     let mac = value.to_ascii_lowercase();
     let ok = mac.split(':').count() == 6
         && mac
@@ -208,15 +208,28 @@ fn normalise_mac(value: &str) -> anyhow::Result<String> {
     }
 }
 
-/// Four hex digits: byte 4 as-is, byte 5 plus one (the SoftAP MAC), wrapping.
-fn device_suffix(mac: &str) -> anyhow::Result<String> {
+/// Which MAC a device id is derived from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum IdMac {
+    /// Bytes 4 and 5 of the base MAC, unchanged.
+    Base,
+    /// Byte 4 as-is, byte 5 plus one (the SoftAP MAC), wrapping. What `board device-id` uses.
+    Softap,
+}
+
+/// Four hex digits of the MAC, by the chosen rule.
+pub(crate) fn device_suffix(mac: &str, rule: IdMac) -> anyhow::Result<String> {
     let mac = normalise_mac(mac)?;
     let bytes: Vec<&str> = mac.split(':').collect();
     let b5 = u8::from_str_radix(bytes[5], 16).context("invalid last MAC byte")?;
-    Ok(format!("{}{:02x}", bytes[4], b5.wrapping_add(1)))
+    let b5 = match rule {
+        IdMac::Base => b5,
+        IdMac::Softap => b5.wrapping_add(1),
+    };
+    Ok(format!("{}{:02x}", bytes[4], b5))
 }
 
-fn format_id(prefix: Option<&str>, suffix: &str) -> String {
+pub(crate) fn format_id(prefix: Option<&str>, suffix: &str) -> String {
     match prefix {
         Some(p) => format!("{p}-{suffix}"),
         None => suffix.to_string(),
@@ -226,7 +239,7 @@ fn format_id(prefix: Option<&str>, suffix: &str) -> String {
 /// Print the device id; reads the base MAC from the board unless `mac` is given.
 pub fn device_id(mac: Option<&str>, prefix: Option<&str>) -> anyhow::Result<ExitCode> {
     let suffix = match mac {
-        Some(m) => device_suffix(m)?,
+        Some(m) => device_suffix(m, IdMac::Softap)?,
         None => {
             let choice = select_port();
             // stdout is captured so only the id reaches it; stdin/stderr stay inherited.
@@ -241,7 +254,7 @@ pub fn device_id(mac: Option<&str>, prefix: Option<&str>) -> anyhow::Result<Exit
             let text = String::from_utf8_lossy(&output.stdout);
             let found = mac_from_board_info(&text)
                 .context("no MAC address in the espflash board-info output")?;
-            device_suffix(found)?
+            device_suffix(found, IdMac::Softap)?
         }
     };
     let mut out = io::stdout().lock();
@@ -265,7 +278,7 @@ pub fn info() -> anyhow::Result<ExitCode> {
 
 /// Strict port choice for a destructive command: exactly one port or an error; there is no
 /// "let espflash scan" fallback. `explicit` (`--port`) wins over `ESPFLASH_PORT`.
-fn strict_port(
+pub(crate) fn strict_port(
     explicit: Option<&Path>,
     espflash_port: Option<&OsStr>,
     os: Os,
@@ -289,7 +302,7 @@ fn strict_port(
 
 /// One argument as a POSIX shell would need it: single-quoted when it has anything but
 /// plain path characters, so the `--dry-run` line can be pasted.
-fn shell_quote(arg: &str) -> String {
+pub(crate) fn shell_quote(arg: &str) -> String {
     let plain = !arg.is_empty()
         && arg
             .chars()
@@ -550,16 +563,36 @@ MAC address:       02:00:00:00:97:28\n";
 
     #[test]
     fn id_rule() {
-        assert_eq!(device_suffix("02:00:00:00:97:28").unwrap(), "9729");
-        assert_eq!(device_suffix("02:00:00:00:97:ff").unwrap(), "9700");
-        assert_eq!(device_suffix("02:00:00:00:97:09").unwrap(), "970a");
+        let soft = |m| device_suffix(m, IdMac::Softap).unwrap();
+        assert_eq!(soft("02:00:00:00:97:28"), "9729");
+        assert_eq!(soft("02:00:00:00:97:ff"), "9700");
+        assert_eq!(soft("02:00:00:00:97:09"), "970a");
         // Only the last byte wraps; byte 4 is untouched.
-        assert_eq!(device_suffix("00:00:00:00:ff:ff").unwrap(), "ff00");
+        assert_eq!(soft("00:00:00:00:ff:ff"), "ff00");
+    }
+
+    #[test]
+    fn base_rule_keeps_bytes_four_and_five() {
+        let base = |m| device_suffix(m, IdMac::Base).unwrap();
+        assert_eq!(base("a0:f2:62:a5:71:68"), "7168");
+        assert_eq!(base("02:00:00:00:97:ff"), "97ff");
+        assert_eq!(
+            device_suffix("a0:f2:62:a5:71:68", IdMac::Softap).unwrap(),
+            "7169"
+        );
+        assert_eq!(
+            format_id(Some("diceroller"), &base("a0:f2:62:a5:71:68")),
+            "diceroller-7168"
+        );
+        assert_eq!(format_id(None, &base("a0:f2:62:a5:71:68")), "7168");
     }
 
     #[test]
     fn uppercase_input_is_lowercased() {
-        assert_eq!(device_suffix("02:00:00:00:AB:FE").unwrap(), "abff");
+        assert_eq!(
+            device_suffix("02:00:00:00:AB:FE", IdMac::Softap).unwrap(),
+            "abff"
+        );
     }
 
     #[test]
@@ -573,7 +606,7 @@ MAC address:       02:00:00:00:97:28\n";
             "02:00:00:00:97:zz",
             "404cca479728",
         ] {
-            let err = device_suffix(bad).unwrap_err().to_string();
+            let err = device_suffix(bad, IdMac::Softap).unwrap_err().to_string();
             assert_eq!(err, format!("not a MAC address: {bad}"));
         }
     }

@@ -1,7 +1,8 @@
 # ADR-013: Portal secrets and the plain-http portal transport
 
 ## Status
-Accepted; extends the credential rule of ADR-004 (scoped to the fleet client) to the portal commands
+Accepted; extends the credential rule of ADR-004 (scoped to the fleet client) to the portal commands.
+Amended by ADR-014 for `portal psk` only, which keeps a generated password in a sops file
 
 ## Context
 `portal open` joins a device's setup access point and `portal submit` posts its setup form (`docs/features/provisioning-commands-v1.md`).
