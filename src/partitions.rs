@@ -10,7 +10,7 @@ use crate::bench_http::safe;
 /// A partition row needs name, type, subtype, offset and size.
 const MIN_FIELDS: usize = 5;
 
-/// Why a partition label cannot be erased. Every variant means "refuse, run nothing".
+/// Why a partition label cannot be used. Every variant means "refuse, run nothing".
 #[derive(Debug, PartialEq, Eq)]
 pub enum PartitionError {
     TableUnreadable {
@@ -71,7 +71,7 @@ impl fmt::Display for PartitionError {
             }
             PartitionError::DuplicateLabel { label } => write!(
                 f,
-                "the partition table names \"{label}\" more than once; refusing to guess which to erase"
+                "the partition table names \"{label}\" more than once; refusing to guess which one to use"
             ),
             PartitionError::MalformedRow { label, fields } => write!(
                 f,
@@ -94,13 +94,13 @@ impl fmt::Display for PartitionError {
                 value,
             } => write!(
                 f,
-                "partition \"{label}\" has {field} \"{}\", which cannot be erased: write an explicit 0x-hex or decimal value (blank, K/M suffixes and non-numbers are refused)",
+                "partition \"{label}\" has {field} \"{}\", which is not a usable flash address: write an explicit 0x-hex or decimal value (blank, K/M suffixes and non-numbers are refused)",
                 safe(value)
             ),
             PartitionError::ZeroSize { label } => {
                 write!(
                     f,
-                    "partition \"{label}\" has size 0; refusing to erase nothing"
+                    "partition \"{label}\" has size 0; there is no region to use"
                 )
             }
             PartitionError::Unaligned {
@@ -109,7 +109,7 @@ impl fmt::Display for PartitionError {
                 value,
             } => write!(
                 f,
-                "partition \"{label}\" has {field} {value:#x}, which is not a multiple of {FLASH_SECTOR:#x}; espflash erase-region needs 4 KiB alignment"
+                "partition \"{label}\" has {field} {value:#x}, which is not a multiple of {FLASH_SECTOR:#x}; espflash needs 4 KiB-aligned regions"
             ),
             PartitionError::PastEnd {
                 label,
@@ -117,7 +117,7 @@ impl fmt::Display for PartitionError {
                 size,
             } => write!(
                 f,
-                "partition \"{label}\" (offset {offset:#x}, size {size:#x}) ends past {:#x}; offset + size must fit in 32 bits for espflash erase-region, refusing to erase",
+                "partition \"{label}\" (offset {offset:#x}, size {size:#x}) ends past {:#x}; offset + size must fit in 32 bits for espflash, refusing to use it",
                 u32::MAX
             ),
         }

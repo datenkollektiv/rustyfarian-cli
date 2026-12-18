@@ -46,3 +46,7 @@ Fix: pin every new consumer schema case in a committed fixture (as `tests/fixtur
 **A test that reuses a directory under `target/tmp` across runs passes locally and fails in CI.**
 The family CI caches `target/` and prunes it before saving, so a later run finds the directory half there; the real-cargo canary tests then hit `--keep`'s "not an earlier scratch crate" refusal, all four within 0.01 s.
 Fix: create a fresh directory per run with `tempfile::Builder::tempdir_in(env!("CARGO_TARGET_TMPDIR"))` (as `tests/wave_real_cargo.rs` does), never a fixed name.
+
+**`tempfile::Builder::tempdir()` creates the directory with mode `0o777` minus the umask, so it is `0755` under the usual umask `022`, not private.**
+A test asserting `0o700` passes on a machine with umask `077` (the maintainer's) and fails for anyone on `022`, so `just verify` stays green while the private-directory contract is broken.
+Fix: set `Builder::permissions(Permissions::from_mode(0o700))`, which applies the mode at creation, and run any mode test with the child's umask forced to `022`.

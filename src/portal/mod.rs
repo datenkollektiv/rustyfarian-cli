@@ -8,6 +8,7 @@
 //! appear in an error, a log line or output: their holders redact in `Debug`.
 
 mod form;
+mod psk;
 mod wifi;
 
 use std::fmt;
@@ -24,6 +25,7 @@ use crate::cli::{PortalOpenArgs, PortalSubmitArgs};
 use crate::fleet::StdoutWrite;
 use crate::ui;
 use form::{Form, Secrets};
+pub use psk::run as run_psk;
 pub use wifi::{parse_prefix, parse_psk, parse_ssid, parse_suffix};
 
 pub const ENV_PSK: &str = "PORTAL_PSK";
@@ -55,14 +57,14 @@ pub struct PortalError {
 }
 
 impl PortalError {
-    fn refused(message: impl Into<String>) -> PortalError {
+    pub(crate) fn refused(message: impl Into<String>) -> PortalError {
         PortalError {
             code: 1,
             message: message.into(),
         }
     }
 
-    fn unknown_outcome(message: impl Into<String>) -> PortalError {
+    pub(crate) fn unknown_outcome(message: impl Into<String>) -> PortalError {
         PortalError {
             code: 3,
             message: message.into(),

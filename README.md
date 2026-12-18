@@ -157,6 +157,27 @@ Exit codes of `submit`:
 
 `portal open` exits 0 when the portal answers, 1 on an error and 2 on usage.
 
+### Portal password
+
+`portal psk --chip <CHIP> [--partition-table FILE] [--store FILE] [--prefix PREFIX] [--id-mac base|softap] [--no-board-table] [--port PORT] [--dry-run]` gives the attached board its own setup-portal password.
+It generates 24 random characters, keeps them in a sops-encrypted store (default `shared-secrets/portal-psk.yaml`) under the board's full MAC, and writes the `portal_psk` sector with `espflash write-bin` ([ADR-014](docs/adr/014-portal-psk-store.md)).
+The password is never printed and never passed as an argument; it needs `sops` on PATH and a key for the store.
+
+- The write offset is the `portal_psk` row of the partition table (default `./partitions.csv`); the board's own table must agree, unless `--no-board-table` says the image has none (esp-hal).
+- The new password is filed as `pending_password` first and becomes `ap_password` only after the sector read back from the board matches.
+- An interrupted run is settled by the next one, which compares the pending password with the board.
+- `--prefix` and `--id-mac` build the device id kept in the entry as a label: `softap` (default) adds one to the last MAC byte, `base` uses the MAC as it is.
+- The store's directory must be yours and not group- or world-writable (`chmod go-w`), or the run refuses before it contacts the board.
+- The store must be git-ignored, a regular file, and is kept at mode 600; one run at a time holds `<store>.lock`.
+- The record lies in a private temp directory during the run and is removed on exit; a killed run leaves it for the next run's sweep, and its `<store>.lock` is removed by hand.
+
+| Code | Meaning |
+|-----:|:--------|
+| 0 | Written, read back and stored |
+| 1 | Refused or failed before a usable pending password was stored or found, or a stored password is corrupt; the board was not written |
+| 2 | Usage |
+| 3 | A usable pending password is on file (this run's, or an earlier run's that reconciliation found); run again to settle it |
+
 ## Wave check
 
 A wave is the set of stack, family and tool versions every rustyfarian repo agrees on; the rules are `conventions/wave.md` in rustyfarian-ci, and the versions are its `conventions/waves/<name>.toml`.
