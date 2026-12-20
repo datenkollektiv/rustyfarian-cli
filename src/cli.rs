@@ -924,11 +924,14 @@ pub enum RolloutsCommand {
     /// the order given. --confirm must be exactly `<rollout-name>:<bundle-name>@<version>`.
     /// Halt rule per group, from the thresholds: it halts when MORE THAN --error-threshold
     /// percent of its devices fail, and goes on when AT LEAST --success-threshold percent finish
-    /// (then --success-action: nextgroup or pause); the exact device counts are printed to stderr
-    /// before anything is written. Every refusal (unknown bundle, device or chip, a bundle bound
-    /// to a device, a rollout name already taken) comes before the first write; the distribution
-    /// set of the bundle is reused or created, then the rollout is sent once, never retried. A
-    /// lost answer: check `fleet rollouts list`. Start it with `fleet rollouts start`.
+    /// (then --success-action: nextgroup or pause); --canary-success-action overrides it for the
+    /// first group, the canary, only (pause after the canary, nextgroup after the waves). A pause
+    /// on the last group is refused (exit 2): `resume` has no group to start after it. The exact
+    /// device counts are printed to stderr before anything is written. Every refusal (unknown
+    /// bundle, device or chip, a bundle bound to a device, a rollout name already taken) comes
+    /// before the first write; the distribution set of the bundle is reused or created, then the
+    /// rollout is sent once, never retried. A lost answer: check `fleet rollouts list`. Start it
+    /// with `fleet rollouts start`.
     Create {
         /// The rollout's name: 1 to 64 of A-Z a-z 0-9 . _ -
         #[arg(long, value_name = "NAME")]
@@ -959,9 +962,12 @@ pub enum RolloutsCommand {
             value_parser = clap::value_parser!(u8).range(0..=100)
         )]
         error_threshold: u8,
-        /// What follows a group that went on: start the next one, or pause
+        /// What follows each group after the canary (and the rollout-level fallback); pause is refused on the last group
         #[arg(long, value_enum, value_name = "ACTION")]
         success_action: SuccessAction,
+        /// The first group's (the canary's) action; default --success-action
+        #[arg(long, value_enum, value_name = "ACTION")]
+        canary_success_action: Option<SuccessAction>,
         /// `<rollout-name>:<bundle-name>@<version>`, repeated exactly
         #[arg(long, value_name = "ROLLOUT-NAME:BUNDLE-NAME@VERSION")]
         confirm: String,
@@ -1473,6 +1479,16 @@ mod tests {
         assert!(with("--error-threshold", "x").is_err());
         assert!(with("--success-action", "force").is_err());
         assert!(with("--success-action", "pause").is_ok());
+        // The canary's action is optional, and takes the same two values.
+        let canary = |value: &str| {
+            let mut a = all.to_vec();
+            a.extend(["--canary-success-action", value]);
+            parse(&a)
+        };
+        assert!(canary("pause").is_ok());
+        assert!(canary("nextgroup").is_ok());
+        assert!(canary("force").is_err());
+        assert!(parse(&all).is_ok(), "absent is fine");
     }
 
     #[test]
