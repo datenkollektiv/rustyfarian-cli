@@ -810,6 +810,77 @@ fn create_reads_everything_then_writes_the_set_and_the_rollout_in_that_order() {
 }
 
 #[test]
+fn a_canary_pause_is_sent_on_the_first_group_only_and_shown_in_the_plan() {
+    let fake = create_backend(backend());
+    let mut args = create_args(&[]);
+    args.extend(["--canary-success-action".to_string(), "pause".to_string()]);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let assert = run(&fake, &refs).assert().success();
+    let advice = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+    assert!(
+        advice.contains("group canary (1 device)") && advice.contains("1 device(s); then pause"),
+        "{advice}"
+    );
+    assert!(advice.contains("2 device(s); then nextgroup"), "{advice}");
+    let reqs = fake.requests();
+    let post = reqs.last().expect("last");
+    let body: Value = serde_json::from_slice(&post.body).expect("json");
+    assert_eq!(body["groups"][0]["successAction"]["action"], "PAUSE");
+    assert_eq!(body["groups"][1]["successAction"]["action"], "NEXTGROUP");
+    assert_eq!(body["successAction"]["action"], "NEXTGROUP");
+}
+
+#[test]
+fn a_pause_on_the_last_group_exits_2_before_any_connection() {
+    let fake = create_backend(backend());
+    let url = fake.url();
+    let one_group = |replace: &[(&str, &str)], extra: &[(&str, &str)]| {
+        let mut a = create_args(&[("--group", "only:dev-a1")]);
+        for (flag, value) in replace {
+            let i = a.iter().position(|x| x == flag).expect("flag");
+            a[i + 1] = value.to_string();
+        }
+        let rest = a
+            .iter()
+            .rposition(|x| x == "rest:dev-a2,dev-a3")
+            .expect("rest");
+        // Drop the second `--group <spec>` pair.
+        a.drain(rest - 1..=rest);
+        for (f, v) in extra {
+            a.extend([f.to_string(), v.to_string()]);
+        }
+        a
+    };
+    let bad: Vec<(Vec<String>, &str)> = vec![
+        (create_args(&[("--success-action", "pause")]), "rest"),
+        (
+            one_group(&[], &[("--canary-success-action", "pause")]),
+            "only",
+        ),
+        // A wrong --confirm too: the pause refusal comes before the --confirm check.
+        (
+            one_group(
+                &[("--success-action", "pause"), ("--confirm", "wrong")],
+                &[],
+            ),
+            "only",
+        ),
+    ];
+    for (mut args, group) in bad {
+        args.extend(["--mgmt-url".to_string(), url.clone()]);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        fleet(&refs)
+            .assert()
+            .code(2)
+            .stdout("")
+            .stderr(predicate::str::contains(format!(
+                "the last group {group} cannot end in a pause"
+            )));
+    }
+    assert!(fake.requests().is_empty(), "no connection, no request");
+}
+
+#[test]
 fn create_reuses_an_existing_set_and_writes_only_the_rollout() {
     let mut b = backend();
     b.sets =

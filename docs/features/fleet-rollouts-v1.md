@@ -24,6 +24,9 @@ Asked for by the fleet backend on 2026-12-20; siblings of `fleet assign` and `fl
 | Fixed in the payload: `type` `forced`, `errorAction` `PAUSE`; no `amountGroups`, no `dynamic` | The only values the backend accepts; out of scope | Flags for them |
 | Thresholds, success action, name and bundle are mandatory flags without defaults | A default threshold decides what halts unattended | Defaults of 50 |
 | Threshold and success action are sent per group and at rollout level | A stock hawkBit reads the rollout level as the fallback; the backend accepts both | Group level only |
+| Optional `--canary-success-action pause\|nextgroup` sets the first group's action; absent, it is `--success-action` (user decision) | The canary pauses for a look, the waves go on; command lines with `nextgroup` keep their meaning, while `--success-action pause` is now refused on the last group (next row); `create` is unreleased, so no migration note | A mandatory flag; actions per wave |
+| The rollout-level `successAction` is `--success-action`, the waves' value (user decision) | A canary PAUSE must not leak into the fallback a stock hawkBit reads | Mirroring the canary |
+| A PAUSE on the last group (one-group rollouts too) is a usage error (exit 2) before any connection, naming that group (user decision) | `resume` refuses to lift a pause with no group left, so the rollout never reads `finished` | Exit 1; allowing it |
 | Before the write, `create` prints per group in words when it halts and when it goes on | The operator reads the real rule: error is a strict "more than", success is "at least" | Printing the numbers only |
 | `create` never starts; the answer must be one rollout of that name, else a lost write (hint: `fleet rollouts list`) | Starting is a separate, confirmed step | `--start` |
 | Rollout states, all stock hawkBit values (user decision): `creating`, `ready`, `paused`, `starting`, `stopped`, `running`, `finished`, `deleting`, `deleted`, `waiting_for_approval`, `approval_denied`, `scheduled`; any other is an error that does not echo the value | Plain hawkBit reports more than the backend; unknown still means a changed contract | The four states of the backend; tolerance |
@@ -58,6 +61,8 @@ Asked for by the fleet backend on 2026-12-20; siblings of `fleet assign` and `fl
 - The server's rollout state is read before `start`, `pause` and `resume`; a second state check after the write is not made.
 - `show` prints a group's errors next to its error limit and one line in words for each group that is over it.
 - `fleet cancel` never sends `force`; no query string is sent on the `DELETE`.
+- The canary action needs no server change: fleetd-ddi takes a group's own `successAction`, else the rollout's.
+- The per-group stderr plan names each group's own action (`then pause` / `then nextgroup`); the `--confirm` text is unchanged.
 
 ## Open Questions
 - [ ] The fleet backend confirms `--bundle <name>@<version>` as a flag (the request does not say flag or positional); built as a flag.
@@ -71,8 +76,10 @@ Asked for by the fleet backend on 2026-12-20; siblings of `fleet assign` and `fl
 - [x] Core implementation
 - [x] Tests passing
 - [x] Documentation updated
+- [x] Canary success action and last-group PAUSE refusal (built and tested)
 
 ## Session Log
 - 2026-12-20 — Requested by the fleet backend; user decisions on the set resolution, the full state set, the cancel exit codes and the roadmap item; designed by a workflow
 - 2026-12-20 — `rollouts create` built on `bundles/resolve.rs` (moved out of `assign.rs`); lab run against the fleet backend still to do
 - 2026-12-20 — Fleet backend review fixes: `resume` follows the server's next-group rule, filters over 1024 bytes are a usage error, a pause that races a halt exits 0 after a re-read, `create` refuses a device with an open action
+- 2026-12-22 — Updated: the fleet backend asked for a canary-only PAUSE; `--canary-success-action` and the last-group PAUSE refusal decided

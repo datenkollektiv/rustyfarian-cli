@@ -348,6 +348,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 success_threshold,
                 error_threshold,
                 success_action,
+                canary_success_action,
                 confirm,
                 mgmt_url,
             } => rollouts::create::create(rollouts::create::CreateArgs {
@@ -357,6 +358,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 success_threshold,
                 error_threshold,
                 success_action,
+                canary_success_action,
                 confirm,
                 mgmt_url,
             }),

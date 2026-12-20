@@ -2,7 +2,8 @@
 //! and left `ready`, never started.
 //!
 //! Every read comes first, every refusal before the first write (ADR-008):
-//! 1. usage checks (exit 2, including the backend's filter length limit) and `--confirm` (exit 1), before any connection;
+//! 1. usage checks (exit 2, including the backend's filter length limit and a PAUSE after the
+//!    last group) and `--confirm` (exit 1), before any connection;
 //! 2. the live bundle of `--bundle` (`GET /rest/v1/fleet/bundles`, the one backend-only route,
 //!    shared with `fleet assign`), with a chip, generic or bound to the only device;
 //! 3. per device, in group order: `GET /targets/{id}` (it exists, no open action) and its
@@ -54,6 +55,8 @@ pub struct CreateArgs {
     pub success_threshold: u8,
     pub error_threshold: u8,
     pub success_action: SuccessAction,
+    /// The first group's action; `None` means `success_action`.
+    pub canary_success_action: Option<SuccessAction>,
     pub confirm: String,
     pub mgmt_url: Option<String>,
 }
@@ -66,10 +69,22 @@ struct Plan {
     groups: Vec<GroupSpec>,
     success: u8,
     error: u8,
-    action: SuccessAction,
+    /// What follows the first group (the canary).
+    canary_action: SuccessAction,
+    /// What follows every other group, and the rollout-level fallback (`--success-action`).
+    wave_action: SuccessAction,
 }
 
 impl Plan {
+    /// What follows the group at `index`: the canary's own action, else the waves'.
+    fn action_of(&self, index: usize) -> SuccessAction {
+        if index == 0 {
+            self.canary_action
+        } else {
+            self.wave_action
+        }
+    }
+
     fn devices(&self) -> impl Iterator<Item = &str> {
         self.groups
             .iter()
@@ -134,14 +149,28 @@ fn parse_args(args: &CreateArgs) -> Result<Plan, String> {
                 .flat_map(|g| g.devices.iter().map(String::as_str)),
         ),
     )?;
-    Ok(Plan {
+    let plan = Plan {
         name: args.name.clone(),
         bundle,
         groups: args.groups.clone(),
         success: args.success_threshold,
         error: args.error_threshold,
-        action: args.success_action,
-    })
+        canary_action: args.canary_success_action.unwrap_or(args.success_action),
+        wave_action: args.success_action,
+    };
+    // `resume` has no group to start after the last one, so the rollout would never finish.
+    // The group name was validated by `group_arg`, so echoing it is safe.
+    if let Some(last) = plan.groups.len().checked_sub(1)
+        && plan.action_of(last) == SuccessAction::Pause
+    {
+        return Err(format!(
+            "the last group {} cannot end in a pause: `fleet rollouts resume` has no group to \
+             start after it; use nextgroup there (--success-action, or --canary-success-action \
+             for a one-group rollout)",
+            plan.groups[last].name
+        ));
+    }
+    Ok(plan)
 }
 
 /// Refuses a filter the server would answer with a 400; names the option, never a value.
@@ -251,12 +280,12 @@ fn action_name(a: SuccessAction) -> &'static str {
 /// `finished * 100 >= S * n`, that is at `ceil(S * n / 100)` finished devices.
 fn halt_lines(plan: &Plan) -> String {
     let (s, t) = (usize::from(plan.success), usize::from(plan.error));
-    let then = match plan.action {
-        SuccessAction::Nextgroup => "nextgroup",
-        SuccessAction::Pause => "pause",
-    };
     let mut out = String::new();
-    for g in &plan.groups {
+    for (i, g) in plan.groups.iter().enumerate() {
+        let then = match plan.action_of(i) {
+            SuccessAction::Nextgroup => "nextgroup",
+            SuccessAction::Pause => "pause",
+        };
         let n = g.devices.len();
         let noun = if n == 1 { "device" } else { "devices" };
         let halts = if t >= 100 {
@@ -296,21 +325,23 @@ fn filter<'a>(devices: impl Iterator<Item = &'a str>) -> String {
         .join(",")
 }
 
-/// The body of the rollout `POST`: the thresholds at both levels, the groups in command-line
+/// The body of the rollout `POST`: the thresholds at both levels (the rollout-level success
+/// action is the waves' one, each group carries its own), the groups in command-line
 /// order (the first is the canary) and no `amountGroups`, `dynamic` or `description`.
 fn payload(plan: &Plan, set: u64) -> String {
-    let success_action = json!({ "action": action_name(plan.action) });
+    let success_action = |a: SuccessAction| json!({ "action": action_name(a) });
     let error_action = json!({ "action": "PAUSE" });
     let groups: Vec<Value> = plan
         .groups
         .iter()
-        .map(|g| {
+        .enumerate()
+        .map(|(i, g)| {
             json!({
                 "name": g.name,
                 "targetFilterQuery": filter(g.devices.iter().map(String::as_str)),
                 "targetPercentage": 100,
                 "successCondition": condition(plan.success),
-                "successAction": success_action,
+                "successAction": success_action(plan.action_of(i)),
                 "errorCondition": condition(plan.error),
                 "errorAction": error_action,
             })
@@ -322,7 +353,7 @@ fn payload(plan: &Plan, set: u64) -> String {
         "type": "forced",
         "targetFilterQuery": filter(plan.devices()),
         "successCondition": condition(plan.success),
-        "successAction": success_action,
+        "successAction": success_action(plan.wave_action),
         "errorCondition": condition(plan.error),
         "errorAction": error_action,
         "groups": groups,
@@ -417,6 +448,7 @@ mod tests {
             success_threshold: 100,
             error_threshold: 20,
             success_action: SuccessAction::Nextgroup,
+            canary_success_action: None,
             confirm: "wave-1:clock-1.2@1.2.0".into(),
             mgmt_url: None,
         }
@@ -672,12 +704,110 @@ mod tests {
     }
 
     #[test]
-    fn the_pause_success_action_is_sent_upper_case() {
-        let mut a = args(vec![spec("g", &["dev-a1"])]);
-        a.success_action = SuccessAction::Pause;
+    fn the_pause_success_action_is_sent_upper_case_on_the_canary_only() {
+        let mut a = args(vec![spec("c", &["dev-a1"]), spec("w", &["dev-a2"])]);
+        a.canary_success_action = Some(SuccessAction::Pause);
         let body: Value = serde_json::from_str(&payload(&plan_of(a), 1)).expect("json");
-        assert_eq!(body["successAction"]["action"], "PAUSE");
         assert_eq!(body["groups"][0]["successAction"]["action"], "PAUSE");
+        assert_eq!(body["groups"][1]["successAction"]["action"], "NEXTGROUP");
+        assert_eq!(
+            body["successAction"]["action"], "NEXTGROUP",
+            "the rollout level is the waves' action"
+        );
+    }
+
+    #[test]
+    fn the_canary_follows_success_action_when_the_flag_is_absent() {
+        // Back-compat: the golden body above is byte-identical; here, three groups.
+        let a = args(vec![
+            spec("c", &["dev-a1"]),
+            spec("w", &["dev-a2"]),
+            spec("x", &["dev-a3"]),
+        ]);
+        let body: Value = serde_json::from_str(&payload(&plan_of(a), 1)).expect("json");
+        for i in 0..3 {
+            assert_eq!(body["groups"][i]["successAction"]["action"], "NEXTGROUP");
+        }
+        // An explicit nextgroup on the canary changes nothing either.
+        let mut a = args(vec![spec("c", &["dev-a1"]), spec("w", &["dev-a2"])]);
+        a.canary_success_action = Some(SuccessAction::Nextgroup);
+        assert_eq!(
+            payload(&plan_of(a), 31),
+            payload(
+                &plan(vec![spec("c", &["dev-a1"]), spec("w", &["dev-a2"])]),
+                31
+            )
+        );
+    }
+
+    #[test]
+    fn a_pause_on_the_last_group_is_a_usage_error_naming_that_group() {
+        let two = || vec![spec("canary", &["dev-a1"]), spec("rest", &["dev-a2"])];
+        let one = || vec![spec("only", &["dev-a1"])];
+        let cases: Vec<(&str, CreateArgs, &str)> = vec![
+            (
+                "waves pause",
+                CreateArgs {
+                    success_action: SuccessAction::Pause,
+                    ..args(two())
+                },
+                "rest",
+            ),
+            (
+                "waves pause, canary nextgroup",
+                CreateArgs {
+                    success_action: SuccessAction::Pause,
+                    canary_success_action: Some(SuccessAction::Nextgroup),
+                    ..args(two())
+                },
+                "rest",
+            ),
+            (
+                "one group, canary pause",
+                CreateArgs {
+                    canary_success_action: Some(SuccessAction::Pause),
+                    ..args(one())
+                },
+                "only",
+            ),
+            (
+                "one group, success-action pause, no canary flag",
+                CreateArgs {
+                    success_action: SuccessAction::Pause,
+                    ..args(one())
+                },
+                "only",
+            ),
+        ];
+        for (what, a, group) in cases {
+            let e = parse_args(&a).expect_err(what);
+            assert!(
+                e.starts_with(&format!("the last group {group} cannot end in a pause")),
+                "{what}: {e}"
+            );
+            assert!(e.contains("--canary-success-action"), "{what}: {e}");
+            assert!(!e.contains("dev-a"), "{what}: no device echoed: {e}");
+        }
+        // Canary pause with a waves nextgroup is the allowed shape.
+        let ok = CreateArgs {
+            canary_success_action: Some(SuccessAction::Pause),
+            ..args(two())
+        };
+        assert!(parse_args(&ok).is_ok());
+    }
+
+    #[test]
+    fn the_plan_names_each_groups_own_action() {
+        let a = CreateArgs {
+            canary_success_action: Some(SuccessAction::Pause),
+            ..args(vec![spec("canary", &["dev-a1"]), spec("rest", &["dev-a2"])])
+        };
+        let lines = halt_lines(&plan_of(a));
+        let lines: Vec<&str> = lines.lines().collect();
+        assert!(lines[0].starts_with("group canary"), "{lines:?}");
+        assert!(lines[0].ends_with("then pause"), "{lines:?}");
+        assert!(lines[1].starts_with("group rest"), "{lines:?}");
+        assert!(lines[1].ends_with("then nextgroup"), "{lines:?}");
     }
 
     fn plan_of(a: CreateArgs) -> Plan {
