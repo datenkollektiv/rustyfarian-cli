@@ -50,3 +50,9 @@ Fix: create a fresh directory per run with `tempfile::Builder::tempdir_in(env!("
 **`tempfile::Builder::tempdir()` creates the directory with mode `0o777` minus the umask, so it is `0755` under the usual umask `022`, not private.**
 A test asserting `0o700` passes on a machine with umask `077` (the maintainer's) and fails for anyone on `022`, so `just verify` stays green while the private-directory contract is broken.
 Fix: set `Builder::permissions(Permissions::from_mode(0o700))`, which applies the mode at creation, and run any mode test with the child's umask forced to `022`.
+
+**ureq 3 sends a bodiless write (`builder.body(())`) as `Transfer-Encoding: chunked`, so a fake server that only reads `Content-Length` breaks the next request on the same `Client`.**
+The fake read the `0\r\n` terminator as the next request line and dropped the socket without a TLS `close_notify`.
+After a `Content-Length: 0` answer ureq pools the connection, and its non-blocking probe passes before the close lands, so the next `GET` failed about half the time under load with "peer closed connection without sending TLS close_notify".
+An answer with an unread body forces a fresh connection, which hides the bug.
+Fix: `read_request` in `tests/support/tls_fake.rs` parses chunked request bodies; a fake answer may then have an empty body.

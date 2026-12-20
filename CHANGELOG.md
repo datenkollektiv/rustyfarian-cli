@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- `fleet rollouts list|show|start|pause|resume`: staged rollouts of the standard hawkBit Management API, with the full stock state set, a `halted:` line in `show`, a confirmed `start` and `resume` (which names the group the server will release, or the running groups it continues), and a `pause` that exits 0 when it loses a race with a halt (ADR-008)
+- `fleet rollouts create`: one bundle over ordered device groups, after checking the bundle, every device and its chip, and that the name is free; prints each group's halt rule in words, refuses a device with an open action and a filter over the backend's 1024 bytes, reuses or creates the bundle's distribution set and leaves the rollout unstarted (ADR-008)
+- `fleet cancel`: cancels one open action of a device after confirming `<device>:<action>`; an action already cancelling exits 0, one already finished exits 1, and a 405 is read again to tell which
 - `board erase-parts`: erases one partition by label from the partition table with `espflash erase-region` on the offset and size read once from the table (so the file cannot change between check and erase; blank, `K`/`M`-suffixed, zero, unaligned and beyond-32-bit rows are refused), on a strictly chosen port, with an optional offset and size guard and `--dry-run`
 - `portal open`: joins a device's setup access point by SSID suffix or `--ssid` with `networksetup` or `nmcli`, then waits for its portal
 - `portal submit`: fills the setup portal's form from flags, `PORTAL_*` variables and the form's prefill, posts it and maps the answer to exit codes 0, 1 and 3

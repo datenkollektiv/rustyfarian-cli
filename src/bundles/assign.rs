@@ -18,20 +18,14 @@ use std::process::ExitCode;
 use clap::CommandFactory as _;
 use serde_json::{Value, json};
 
-use super::{BODY_MAX, BundleRow, MAX_PAGES, SHOWN_MAX, find_bundle, list_path, parse_view};
+use super::resolve::{BundleRef, check_chip, ensure_set, find_live, page, shown};
+use super::{BundleRow, find_bundle};
 use crate::cli::Cli;
-use crate::fleet::text::{cell, terminal_safe_json};
+use crate::fleet::text::terminal_safe_json;
 use crate::fleet::view::{Fields, parse_json};
-use crate::fleet::{
-    Access, Client, FleetError, Method, Request, encode_path_segment, valid_controller_id,
-};
-use crate::targets::{STATUS_PENDING, get_target};
+use crate::fleet::{Access, Client, FleetError, Method, Request, valid_controller_id};
+use crate::targets::{STATUS_PENDING, get_target, target_path};
 
-const SETS_PATH: &str = "/rest/v1/distributionsets";
-/// The most sets one lookup may return; a `total` beyond what came back is refused.
-const SETS_LIMIT: usize = 500;
-/// The type of the distribution set the backend expects for a firmware bundle.
-const SET_TYPE: &str = "os";
 const LOST_HINT: &str =
     "the request may still have completed: check `fleet devices` before retrying";
 
@@ -49,6 +43,15 @@ struct Confirm {
     device: String,
     name: String,
     version: String,
+}
+
+impl Confirm {
+    fn bundle_ref(&self) -> BundleRef {
+        BundleRef {
+            name: self.name.clone(),
+            version: self.version.clone(),
+        }
+    }
 }
 
 fn parse_confirm(s: &str) -> Option<Confirm> {
@@ -76,64 +79,6 @@ fn parse_args(args: &AssignArgs) -> Result<Confirm, &'static str> {
         }
     }
     Ok(confirm)
-}
-
-fn device_path(device: &str) -> String {
-    format!("/rest/v1/targets/{}", encode_path_segment(device))
-}
-
-fn shown(s: &str) -> String {
-    cell(s, SHOWN_MAX)
-}
-
-/// The row of this name and version among the live bundles. None or several are refused.
-fn find_live(
-    c: &Confirm,
-    mut page: impl FnMut(Option<u64>) -> Result<super::BundleView, FleetError>,
-) -> Result<BundleRow, FleetError> {
-    let label = shown(&format!("{}@{}", c.name, c.version));
-    let mut found: Vec<BundleRow> = Vec::new();
-    let mut after = None;
-    let mut complete = false;
-    for _ in 0..MAX_PAGES {
-        let view = page(after)?;
-        found.extend(
-            view.bundles
-                .into_iter()
-                .filter(|b| b.name == c.name && b.version == c.version && b.deleted_at.is_none()),
-        );
-        match view.next_after {
-            None => {
-                complete = true;
-                break;
-            }
-            Some(next) if Some(next) == after => {
-                return Err(FleetError::Request(
-                    "the listing repeats a cursor and cannot be read completely: give the bundle id"
-                        .to_string(),
-                ));
-            }
-            Some(next) => after = Some(next),
-        }
-    }
-    if !complete {
-        return Err(FleetError::Request(format!(
-            "the listing has more than {MAX_PAGES} pages: give the bundle id"
-        )));
-    }
-    match found.len() {
-        0 => Err(FleetError::Request(format!(
-            "no live bundle {label}: check the name and version with `fleet bundles`"
-        ))),
-        1 => Ok(found.remove(0)),
-        n => {
-            let ids: Vec<String> = found.iter().map(|b| b.id.to_string()).collect();
-            Err(FleetError::Request(format!(
-                "{n} live bundles are {label} (ids {}): give the bundle id",
-                ids.join(", ")
-            )))
-        }
-    }
 }
 
 /// Step 2: the checks on the row itself.
@@ -178,7 +123,18 @@ fn check_device(client: &Client, device: &str) -> Result<(), FleetError> {
             "no target {device}: enrol it with `fleet targets create {device}`"
         )));
     };
-    let status = Fields::of(&view, "the target view")
+    refuse_open_action(client, device, &view)
+}
+
+/// Refuses a device whose target view shows an open action (`updateStatus` pending): a new
+/// assignment, or a rollout group starting later, would supersede it. Shared with
+/// `fleet rollouts create`, which already holds the view.
+pub(crate) fn refuse_open_action(
+    client: &Client,
+    device: &str,
+    view: &Value,
+) -> Result<(), FleetError> {
+    let status = Fields::of(view, "the target view")
         .and_then(|f| f.str("updateStatus").map(str::to_string))
         .map_err(|_| {
             FleetError::Request(format!(
@@ -188,110 +144,11 @@ fn check_device(client: &Client, device: &str) -> Result<(), FleetError> {
         })?;
     if status == STATUS_PENDING {
         return Err(FleetError::Request(format!(
-            "target {device} has an open action: a new assignment would supersede it; wait until \
+            "target {device} has an open action: a new assignment or rollout would supersede it; wait until \
              it finishes (`fleet devices`)"
         )));
     }
     Ok(())
-}
-
-/// Step 4: the chip the device reported must be the chip of the bundle.
-fn check_chip(client: &Client, device: &str, bundle_chip: &str) -> Result<(), FleetError> {
-    let path = format!("{}/attributes", device_path(device));
-    let reported = match client.get(&path)? {
-        (200, body) => {
-            let value = parse_json(&body).map_err(|why| {
-                FleetError::Request(format!(
-                    "{} did not send device attributes ({why})",
-                    client.base_url()
-                ))
-            })?;
-            value
-                .get("chip")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        }
-        // A device without attributes has not reported anything yet.
-        (204 | 404, _) => None,
-        (status, _) => {
-            client.check_status(&path, status)?;
-            None
-        }
-    };
-    match reported {
-        None => Err(FleetError::Request(format!(
-            "{device} has not reported its chip yet (it does at its first poll of each boot): \
-             wait for that poll, see `fleet devices`"
-        ))),
-        Some(r) if r != bundle_chip => Err(FleetError::Request(format!(
-            "{device} reports chip {}, the bundle is for {}",
-            shown(&r),
-            shown(bundle_chip)
-        ))),
-        Some(_) => Ok(()),
-    }
-}
-
-fn plain_name(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
-/// Step 5: the id of the set that holds exactly this bundle, if there is one.
-fn find_set(client: &Client, row: &BundleRow) -> Result<Option<u64>, FleetError> {
-    if !plain_name(&row.name) || !plain_name(&row.version) {
-        return Err(FleetError::Request(format!(
-            "bundle {} has a name or version with characters outside [A-Za-z0-9._-]: refusing to \
-             look its distribution set up",
-            row.id
-        )));
-    }
-    let query = encode_path_segment(&format!("name=={};version=={}", row.name, row.version));
-    let path = format!("{SETS_PATH}?limit={SETS_LIMIT}&q={query}");
-    let body = client.send(&Request::get(&path))?;
-    let bad = |why: &str| {
-        FleetError::Request(format!(
-            "{} did not send a distribution set list ({why})",
-            client.base_url()
-        ))
-    };
-    let value = parse_json(&body).map_err(|why| bad(&why))?;
-    let f = Fields::of(&value, "the list").map_err(|why| bad(&why))?;
-    let content = f.array("content").map_err(|why| bad(&why))?;
-    let total = f.u64("total").map_err(|why| bad(&why))?;
-    if u64::try_from(content.len()).ok() != Some(total) {
-        return Err(FleetError::Request(format!(
-            "the distribution set list for bundle {} is not whole; not guessing which set to use",
-            row.id
-        )));
-    }
-    let mut matching = Vec::new();
-    for (i, set) in content.iter().enumerate() {
-        let s = Fields::of(set, format!("set {}", i + 1)).map_err(|why| bad(&why))?;
-        if s.str("name") == Ok(row.name.as_str()) && s.str("version") == Ok(row.version.as_str()) {
-            let id = s.u64("id").map_err(|why| bad(&why))?;
-            let modules: Vec<Option<u64>> = s
-                .array("modules")
-                .map_err(|why| bad(&why))?
-                .iter()
-                .map(|m| m.get("id").and_then(Value::as_u64))
-                .collect();
-            matching.push((id, modules));
-        }
-    }
-    match matching.as_slice() {
-        [] => Ok(None),
-        [(id, modules)] if modules.as_slice() == [Some(row.id)] => Ok(Some(*id)),
-        [(id, _)] => Err(FleetError::Request(format!(
-            "distribution set {id} holds other modules than bundle {}: refusing to assign it",
-            row.id
-        ))),
-        _ => Err(FleetError::Request(format!(
-            "more than one distribution set is named like bundle {}: not guessing which to use",
-            row.id
-        ))),
-    }
 }
 
 fn lost(what: String, reason: &str) -> FleetError {
@@ -303,42 +160,9 @@ fn lost(what: String, reason: &str) -> FleetError {
     }
 }
 
-/// Step 5b: create the set of this bundle; the answer must be that one set.
-fn create_set(client: &Client, row: &BundleRow) -> Result<u64, FleetError> {
-    let body = json!([{
-        "name": row.name, "version": row.version, "type": SET_TYPE,
-        "modules": [{ "id": row.id }]
-    }])
-    .to_string();
-    let answer = client.send(
-        &Request::write(Method::Post, SETS_PATH, LOST_HINT)
-            .with_body("application/json", body.as_bytes())
-            .success(201),
-    )?;
-    let what = format!("POST {SETS_PATH}");
-    let bad = |why: &str| {
-        lost(
-            what.clone(),
-            &format!("the 201 answer is not a usable set: {why}"),
-        )
-    };
-    let value = parse_json(&answer).map_err(|why| bad(&why))?;
-    let Value::Array(sets) = &value else {
-        return Err(bad("it is not a list"));
-    };
-    let [set] = sets.as_slice() else {
-        return Err(bad("it is not exactly one set"));
-    };
-    let f = Fields::of(set, "the set").map_err(|why| bad(&why))?;
-    if f.str("name") != Ok(row.name.as_str()) || f.str("version") != Ok(row.version.as_str()) {
-        return Err(bad("it is another set"));
-    }
-    f.u64("id").map_err(|why| bad(&why))
-}
-
 /// Step 6: the assignment. Returns the answer and the action id (none when already assigned).
 fn assign_set(client: &Client, device: &str, set: u64) -> Result<(Value, Option<u64>), FleetError> {
-    let path = format!("{}/assignedDS", device_path(device));
+    let path = format!("{}/assignedDS", target_path(device));
     let body = json!([{ "id": set }]).to_string();
     let answer = client.send(
         &Request::write(Method::Post, &path, LOST_HINT)
@@ -381,7 +205,7 @@ fn read_back(
     set: u64,
     action: Option<u64>,
 ) -> Result<(), FleetError> {
-    let path = format!("{}/assignedDS", device_path(device));
+    let path = format!("{}/assignedDS", target_path(device));
     let seen = match client.get(&path)? {
         (200, body) => parse_json(&body)
             .ok()
@@ -402,17 +226,6 @@ fn read_back(
     )))
 }
 
-fn page(
-    client: &Client,
-    deleted: bool,
-    after: Option<u64>,
-) -> Result<super::BundleView, FleetError> {
-    let path = list_path(deleted, after);
-    let body = client.send(&Request::get(&path).max_body(BODY_MAX))?;
-    let value = parse_json(&body).map_err(|why| super::not_a_view(client.base_url(), &why))?;
-    parse_view(&value).map_err(|why| super::not_a_view(client.base_url(), &why))
-}
-
 /// The seven steps. The text of a success goes to `out`.
 fn run(
     client: &Client,
@@ -423,16 +236,13 @@ fn run(
 ) -> Result<(), FleetError> {
     let row = match bundle_id {
         Some(id) => find_bundle(id, |after| page(client, true, after))?,
-        None => find_live(c, |after| page(client, false, after))?,
+        None => find_live(&c.bundle_ref(), |after| page(client, false, after))?,
     };
     check_bundle(&row, c)?;
     check_device(client, &c.device)?;
     let chip = row.chip.as_deref().unwrap_or_default();
     check_chip(client, &c.device, chip)?;
-    let set = match find_set(client, &row)? {
-        Some(id) => id,
-        None => create_set(client, &row)?,
-    };
+    let set = ensure_set(client, &row, LOST_HINT)?;
     // From here on, writes.
     let (answer, action) = assign_set(client, &c.device, set)?;
     read_back(client, &c.device, set, action)?;
@@ -484,6 +294,7 @@ pub fn assign(args: AssignArgs) -> anyhow::Result<ExitCode> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::parse_view;
     use super::*;
     use crate::fleet::test_client;
     use crate::fleet::tls_fake::{Options, Recorded, Reply, TlsFake};
@@ -1031,7 +842,7 @@ mod tests {
     #[test]
     fn without_an_id_the_lookup_follows_next_after_to_a_later_page() {
         let mut asked = Vec::new();
-        let found = find_live(&confirm(CONF), |after| {
+        let found = find_live(&confirm(CONF).bundle_ref(), |after| {
             asked.push(after);
             match after {
                 None => pages_view(1000, Some(500)).map(|mut v| {
@@ -1049,7 +860,7 @@ mod tests {
     #[test]
     fn without_an_id_a_listing_longer_than_the_page_cap_refuses() {
         let mut n = 0u64;
-        let e = find_live(&confirm(CONF), |_| {
+        let e = find_live(&confirm(CONF).bundle_ref(), |_| {
             n += 1;
             pages_view(n, Some(10_000 - n)).map(|mut v| {
                 v.bundles[0].name = "other".into();

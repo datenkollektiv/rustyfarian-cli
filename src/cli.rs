@@ -842,6 +842,181 @@ pub enum FleetCommand {
         #[arg(long, value_name = "URL")]
         mgmt_url: Option<String>,
     },
+    /// Staged rollouts of the fleet: read them, start, pause and resume them
+    ///
+    /// Standard hawkBit rollout routes only. Every write reads the rollout first, is sent once
+    /// and never retried; when an answer is lost, check `fleet rollouts show <ID>`. Exit codes,
+    /// URL, credentials and FLEET_ROOT_CERT are as for `fleet devices`.
+    Rollouts {
+        #[command(subcommand)]
+        command: RolloutsCommand,
+    },
+    /// Cancel one open action of a device, after confirming the device and the action
+    ///
+    /// --confirm must be exactly `<device>:<action>`. The action is read first: one already
+    /// cancelling prints one line and exits 0, one already finished (or inactive) prints a
+    /// distinct line and exits 1, neither sends anything. Otherwise it is cancelled with one
+    /// DELETE (never forced, no query), sent once and never retried; the device acknowledges
+    /// it at its next poll, see `fleet actions <DEVICE>`. A 405 is read again and mapped to the
+    /// same two outcomes; when the action state does not say why, it is a refusal (exit 1).
+    /// Exit codes, URL, credentials and FLEET_ROOT_CERT are as for `fleet devices`.
+    Cancel {
+        /// The device (controller) id
+        #[arg(value_name = "DEVICE", value_parser = device_id_arg)]
+        device: String,
+        /// The action id, digits only (see `fleet actions <DEVICE>`)
+        #[arg(value_name = "ACTION", value_parser = action_id_arg)]
+        action: u64,
+        /// `<device>:<action>`, repeated exactly
+        #[arg(long, value_name = "DEVICE:ACTION")]
+        confirm: String,
+        /// Management API base URL [default: $FLEET_MGMT_URL, else https://127.0.0.1:8081]
+        #[arg(long, value_name = "URL")]
+        mgmt_url: Option<String>,
+    },
+}
+
+/// What a rollout does after a group went on (the wire values are the upper-case names).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum SuccessAction {
+    Nextgroup,
+    Pause,
+}
+
+/// One `--group`: a name and its devices, in the order typed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupSpec {
+    pub name: String,
+    pub devices: Vec<String>,
+}
+
+#[derive(Subcommand)]
+pub enum RolloutsCommand {
+    /// List the rollouts, newest first
+    ///
+    /// Paged (100 per page); more than 20 pages is an error, never a cut list. A rollout state
+    /// this tool does not know is an error (exit 1) that prints nothing. With --json the
+    /// server's document is printed in server order, terminal-unsafe characters escaped.
+    List {
+        /// Print the server's document as JSON instead of a table
+        #[arg(long)]
+        json: bool,
+        /// Management API base URL [default: $FLEET_MGMT_URL, else https://127.0.0.1:8081]
+        #[arg(long, value_name = "URL")]
+        mgmt_url: Option<String>,
+    },
+    /// Show one rollout and its groups
+    ///
+    /// A group is halted when its errors are more than its error limit (errors * 100 > limit *
+    /// targets); each such group gets a `halted:` line under the table.
+    Show {
+        /// The rollout id, digits only
+        #[arg(value_name = "ID", value_parser = rollout_id_arg)]
+        id: u64,
+        /// Management API base URL [default: $FLEET_MGMT_URL, else https://127.0.0.1:8081]
+        #[arg(long, value_name = "URL")]
+        mgmt_url: Option<String>,
+    },
+    /// Create a rollout of one bundle over ordered device groups; it is created, not started
+    ///
+    /// --bundle is `<name>@<version>` (the live bundle of that name and version). Each --group is
+    /// `<group-name>:<device>,<device>,...`; the first --group is the canary, the groups run in
+    /// the order given. --confirm must be exactly `<rollout-name>:<bundle-name>@<version>`.
+    /// Halt rule per group, from the thresholds: it halts when MORE THAN --error-threshold
+    /// percent of its devices fail, and goes on when AT LEAST --success-threshold percent finish
+    /// (then --success-action: nextgroup or pause); the exact device counts are printed to stderr
+    /// before anything is written. Every refusal (unknown bundle, device or chip, a bundle bound
+    /// to a device, a rollout name already taken) comes before the first write; the distribution
+    /// set of the bundle is reused or created, then the rollout is sent once, never retried. A
+    /// lost answer: check `fleet rollouts list`. Start it with `fleet rollouts start`.
+    Create {
+        /// The rollout's name: 1 to 64 of A-Z a-z 0-9 . _ -
+        #[arg(long, value_name = "NAME")]
+        name: String,
+        /// The bundle, `<name>@<version>` (split at the last `@`)
+        #[arg(long, value_name = "NAME@VERSION")]
+        bundle: String,
+        /// `<group-name>:<device>,<device>,...`; repeat for more groups, the first is the canary
+        #[arg(
+            long = "group",
+            value_name = "NAME:DEV,DEV,...",
+            required = true,
+            action = clap::ArgAction::Append,
+            value_parser = group_arg
+        )]
+        groups: Vec<GroupSpec>,
+        /// A group goes on when at least this percent (0-100) of its devices finish
+        #[arg(
+            long,
+            value_name = "PERCENT",
+            value_parser = clap::value_parser!(u8).range(0..=100)
+        )]
+        success_threshold: u8,
+        /// A group halts when more than this percent (0-100) of its devices fail
+        #[arg(
+            long,
+            value_name = "PERCENT",
+            value_parser = clap::value_parser!(u8).range(0..=100)
+        )]
+        error_threshold: u8,
+        /// What follows a group that went on: start the next one, or pause
+        #[arg(long, value_enum, value_name = "ACTION")]
+        success_action: SuccessAction,
+        /// `<rollout-name>:<bundle-name>@<version>`, repeated exactly
+        #[arg(long, value_name = "ROLLOUT-NAME:BUNDLE-NAME@VERSION")]
+        confirm: String,
+        /// Management API base URL [default: $FLEET_MGMT_URL, else https://127.0.0.1:8081]
+        #[arg(long, value_name = "URL")]
+        mgmt_url: Option<String>,
+    },
+    /// Start a ready rollout, after confirming its name
+    ///
+    /// --confirm must be the rollout's name, exactly. Only a `ready` rollout is started; any
+    /// other state is refused (exit 1). Sent once, never retried.
+    Start {
+        /// The rollout id, digits only
+        #[arg(value_name = "ID", value_parser = rollout_id_arg)]
+        id: u64,
+        /// The rollout's name, repeated exactly
+        #[arg(long, value_name = "ROLLOUT-NAME")]
+        confirm: String,
+        /// Management API base URL [default: $FLEET_MGMT_URL, else https://127.0.0.1:8081]
+        #[arg(long, value_name = "URL")]
+        mgmt_url: Option<String>,
+    },
+    /// Pause a running rollout (no confirmation: pause is the brake)
+    ///
+    /// An already paused rollout prints one line and exits 0; any other state than `running`
+    /// is refused (exit 1). Sent once, never retried.
+    Pause {
+        /// The rollout id, digits only
+        #[arg(value_name = "ID", value_parser = rollout_id_arg)]
+        id: u64,
+        /// Management API base URL [default: $FLEET_MGMT_URL, else https://127.0.0.1:8081]
+        #[arg(long, value_name = "URL")]
+        mgmt_url: Option<String>,
+    },
+    /// Resume a paused rollout, after confirming the rollout and the group it releases
+    ///
+    /// --confirm must be exactly `<rollout-name>:<group-name>`. The server decides which group goes
+    /// on, and so does this command, from the groups in id order: take the last group that is not
+    /// `ready` or `scheduled`; if it is in error, or its success action is PAUSE and its success
+    /// condition holds, the server starts the first `ready` or `scheduled` group and that group is
+    /// the one to confirm. Otherwise no new group starts, resume only continues the running
+    /// group(s), and the group to confirm is that last started one. Several running groups are
+    /// normal. Refused (exit 1) when no group has started, when a group should start but none is
+    /// left, or when the data for the rule is missing. Sent once, never retried.
+    Resume {
+        /// The rollout id, digits only
+        #[arg(value_name = "ID", value_parser = rollout_id_arg)]
+        id: u64,
+        /// `<rollout-name>:<group-name>`, repeated exactly
+        #[arg(long, value_name = "ROLLOUT-NAME:GROUP-NAME")]
+        confirm: String,
+        /// Management API base URL [default: $FLEET_MGMT_URL, else https://127.0.0.1:8081]
+        #[arg(long, value_name = "URL")]
+        mgmt_url: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -965,6 +1140,41 @@ fn action_id_arg(s: &str) -> Result<u64, String> {
     }
     s.parse()
         .map_err(|_| "the action id is too large".to_string())
+}
+
+/// `--group <NAME:DEV,DEV,...>`: split at the first `:`; the name is 1 to 64 of `[A-Za-z0-9._-]`
+/// and every device a valid controller id. The texts name the option, never the value.
+fn group_arg(s: &str) -> Result<GroupSpec, String> {
+    const SHAPE: &str = "--group is <name>:<device>,<device>,...";
+    let (name, devices) = s.split_once(':').ok_or(SHAPE)?;
+    let plain = !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if !plain {
+        return Err("--group needs a name of 1 to 64 of A-Z a-z 0-9 . _ -".to_string());
+    }
+    let devices: Vec<String> = devices.split(',').map(str::to_string).collect();
+    if devices
+        .iter()
+        .any(|d| !crate::fleet::valid_controller_id(d))
+    {
+        return Err("--group needs at least one device, each a valid controller id".to_string());
+    }
+    Ok(GroupSpec {
+        name: name.to_string(),
+        devices,
+    })
+}
+
+/// Decimal digits only, like `action_id_arg`.
+fn rollout_id_arg(s: &str) -> Result<u64, String> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("the rollout id is digits only".to_string());
+    }
+    s.parse()
+        .map_err(|_| "the rollout id is too large".to_string())
 }
 
 /// The flash sizes `espflash` knows; a value parser, so a typo is a usage error before any work.
@@ -1173,6 +1383,96 @@ mod tests {
         assert!(ramdisk(&["mounted", "/Volumes/x"]).is_err());
         assert!(ramdisk(&["attach"]).is_ok());
         assert!(ramdisk(&["attach", "--size", "4"]).is_err());
+    }
+
+    #[test]
+    fn group_arg_splits_at_the_first_colon_and_checks_the_name_and_every_device() {
+        let g = group_arg("canary:dev-a1,dev-a2").expect("valid");
+        assert_eq!(g.name, "canary");
+        assert_eq!(g.devices, ["dev-a1", "dev-a2"]);
+        assert_eq!(
+            group_arg("a.b_c-1:dev-a1").expect("one").devices,
+            ["dev-a1"]
+        );
+        let long = format!("{}:dev-a1", "a".repeat(65));
+        let at_64 = format!("{}:dev-a1", "a".repeat(64));
+        assert!(group_arg(&at_64).is_ok());
+        for bad in [
+            "",
+            "canary",
+            "canary:",
+            ":dev-a1",
+            "canary:dev-a1,",
+            "canary:,dev-a1",
+            "canary:dev-a1,,dev-a2",
+            "canary:Dev-A1",
+            "canary:ab",
+            "canary:svc-a1",
+            "can ary:dev-a1",
+            "ca;ry:dev-a1",
+            "canary:dev-a1;dev-a2",
+            "canary:dev-a1:dev-a2",
+            long.as_str(),
+        ] {
+            let e = group_arg(bad).expect_err(bad);
+            assert!(e.starts_with("--group"), "{bad:?}: {e}");
+            assert!(
+                bad.is_empty() || !e.contains(bad),
+                "the value is not echoed: {e}"
+            );
+        }
+    }
+
+    #[test]
+    fn rollouts_create_needs_its_halt_rule_spelled_out() {
+        let parse = |extra: &[&str]| {
+            let mut full = vec![
+                "rustyfarian-cli",
+                "fleet",
+                "rollouts",
+                "create",
+                "--name",
+                "w",
+                "--bundle",
+                "b@1",
+                "--group",
+                "g:dev-a1",
+                "--confirm",
+                "w:b@1",
+            ];
+            full.extend_from_slice(extra);
+            Cli::try_parse_from(full)
+        };
+        let all = [
+            "--success-threshold",
+            "100",
+            "--error-threshold",
+            "0",
+            "--success-action",
+            "nextgroup",
+        ];
+        assert!(parse(&all).is_ok());
+        // Each of the three is required, with no default.
+        for skip in [0, 2, 4] {
+            let rest: Vec<&str> = all
+                .chunks(2)
+                .enumerate()
+                .filter(|(i, _)| i * 2 != skip)
+                .flat_map(|(_, c)| c.iter().copied())
+                .collect();
+            assert!(parse(&rest).is_err(), "{rest:?}");
+        }
+        let with = |flag: &str, value: &str| {
+            let mut a = all.to_vec();
+            let i = a.iter().position(|x| *x == flag).expect("flag");
+            a[i + 1] = value;
+            parse(&a)
+        };
+        assert!(with("--success-threshold", "101").is_err());
+        assert!(with("--error-threshold", "-1").is_err());
+        assert!(with("--error-threshold", "x").is_err());
+        assert!(with("--success-action", "force").is_err());
+        assert!(with("--success-action", "pause").is_ok());
     }
 
     #[test]

@@ -63,8 +63,10 @@ pub(crate) struct Request<'a> {
     /// Path with its query, e.g. `/rest/v1/fleet/bundles?deleted=true`.
     path: &'a str,
     body: Option<Body<'a>>,
-    /// The one accepted status.
+    /// The primary accepted status, the one an error quotes as "expected N".
     success: u16,
+    /// Further statuses that count as success; see `success_any`.
+    also_success: &'static [u16],
     /// Connect, request and answer together.
     timeout: Duration,
     max_body: u64,
@@ -84,6 +86,7 @@ impl<'a> Request<'a> {
             path,
             body: None,
             success: 200,
+            also_success: &[],
             timeout: TOTAL_TIMEOUT,
             max_body: MAX_BODY,
             lost_hint: None,
@@ -115,7 +118,22 @@ impl<'a> Request<'a> {
     pub(crate) fn success(self, status: u16) -> Request<'a> {
         Request {
             success: status,
+            also_success: &[],
             ..self
+        }
+    }
+
+    /// Several statuses count as success: the first is the primary one (quoted in errors), the
+    /// rest are accepted too. An empty set leaves the request as it was. A body is read only for
+    /// the primary status; any other accepted status answers with an empty body.
+    pub(crate) fn success_any(self, statuses: &'static [u16]) -> Request<'a> {
+        match statuses.split_first() {
+            Some((first, rest)) => Request {
+                success: *first,
+                also_success: rest,
+                ..self
+            },
+            None => self,
         }
     }
 
@@ -203,12 +221,19 @@ fn before_the_request(e: &ureq::Error) -> bool {
 }
 
 impl Client {
-    /// Sends `req` and returns the body of the answer of its expected status (empty for a 204).
+    /// Sends `req` and returns the body of the answer of its expected status (empty for a 204 or
+    /// a secondary success status).
     /// Never retries.
     ///
     /// Errors: `Tls` and `Unreachable` (exit 3) when nothing was sent, `Rejected` for 401 and
     /// 403, `Lost` for a write whose answer did not come, `Request` for every other status.
     pub(crate) fn send(&self, req: &Request<'_>) -> Result<String, FleetError> {
+        self.send_status(req).map(|(_, body)| body)
+    }
+
+    /// As `send`, plus the status that was accepted, for a caller that accepts several and must
+    /// tell them apart.
+    pub(crate) fn send_status(&self, req: &Request<'_>) -> Result<(u16, String), FleetError> {
         let what = req.what();
         let url = format!("{}{}", self.base.as_str(), req.path);
         let mut builder = http::Request::builder()
@@ -226,7 +251,7 @@ impl Client {
         }?;
 
         let status = resp.status().as_u16();
-        if status != req.success {
+        if status != req.success && !req.also_success.contains(&status) {
             if let Some((_, text)) = req.status_text.filter(|(s, _)| *s == status) {
                 return Err(FleetError::Request(text.to_string()));
             }
@@ -250,13 +275,16 @@ impl Client {
                 message.as_deref(),
             ));
         }
-        if req.success == 204 {
-            return Ok(String::new());
+        // A 204 has no body; a secondary success status is never read (its body may be large
+        // and nothing here wants it).
+        if status == 204 || status != req.success {
+            return Ok((status, String::new()));
         }
         resp.body_mut()
             .with_config()
             .limit(req.max_body)
             .read_to_string()
+            .map(|body| (status, body))
             .map_err(|e| self.after_the_request(req, &e))
     }
 
@@ -508,5 +536,54 @@ mod tests {
             .send(&Request::write(Method::Post, "/x", "h").success(201))
             .expect_err("200");
         assert!(e.to_string().contains("expected 201"), "{e}");
+    }
+
+    #[test]
+    fn success_any_accepts_each_listed_status_and_quotes_the_first() {
+        let fake = TlsFake::with(Options::default(), |rec| match rec.target.as_str() {
+            "/a" => Reply::status(200, r#"{"x":1}"#),
+            "/b" => Reply::status(202, r#"{"x":2}"#),
+            "/c" => Reply::status(204, ""),
+            _ => Reply::status(201, "{}"),
+        });
+        let client = client_for(&fake);
+        let req = |path| Request::write(Method::Post, path, "h").success_any(&[200, 202, 204]);
+        assert_eq!(
+            client.send_status(&req("/a")).expect("200"),
+            (200, r#"{"x":1}"#.to_string())
+        );
+        // A secondary status is accepted with an empty body.
+        assert_eq!(
+            client.send_status(&req("/b")).expect("202"),
+            (202, String::new())
+        );
+        assert_eq!(
+            client.send_status(&req("/c")).expect("204"),
+            (204, String::new())
+        );
+        let e = client.send(&req("/d")).expect_err("201");
+        assert!(e.to_string().contains("expected 200"), "{e}");
+    }
+
+    #[test]
+    fn a_single_status_request_is_unchanged_by_success_any_support() {
+        let fake = TlsFake::with(Options::default(), |_| Reply::status(202, "{}"));
+        let client = client_for(&fake);
+        let e = client
+            .send(&Request::write(Method::Post, "/x", "h").success(201))
+            .expect_err("202");
+        assert!(e.to_string().contains("expected 201"), "{e}");
+    }
+
+    #[test]
+    fn a_secondary_status_returns_an_empty_body_even_when_large() {
+        let fake = TlsFake::with(Options::default(), |_| {
+            Reply::status(405, &"m".repeat(64 * 1024))
+        });
+        let client = client_for(&fake);
+        let req = Request::write(Method::Delete, "/x", "h")
+            .success_any(&[204, 405])
+            .max_body(16);
+        assert_eq!(client.send_status(&req).expect("405"), (405, String::new()));
     }
 }
