@@ -133,7 +133,7 @@ fn check(id: &str, confirm: Option<&str>, console: &Console<'_>) -> Result<(), S
     Ok(())
 }
 
-fn target_path(id: &str) -> String {
+pub(crate) fn target_path(id: &str) -> String {
     format!("{TARGETS_PATH}/{}", encode_path_segment(id))
 }
 

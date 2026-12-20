@@ -423,6 +423,38 @@ fn read_request<S: Read + Write>(stream: &mut BufReader<S>) -> std::io::Result<O
         .unwrap_or(0);
     let mut body = vec![0; length];
     stream.read_exact(&mut body)?;
+    let chunked = headers.iter().any(|(n, v)| {
+        n.eq_ignore_ascii_case("transfer-encoding") && v.eq_ignore_ascii_case("chunked")
+    });
+    if chunked {
+        loop {
+            let mut size_line = String::new();
+            if stream.read_line(&mut size_line)? == 0 {
+                return Err(std::io::Error::other(
+                    "connection ended inside a chunked body",
+                ));
+            }
+            let size = size_line.trim().split(';').next().unwrap_or("");
+            let n = usize::from_str_radix(size, 16)
+                .map_err(|_| std::io::Error::other("malformed chunk size"))?;
+            if n == 0 {
+                // Trailers (none expected) end at an empty line.
+                loop {
+                    let mut t = String::new();
+                    if stream.read_line(&mut t)? == 0 || t.trim_end_matches(['\r', '\n']).is_empty()
+                    {
+                        break;
+                    }
+                }
+                break;
+            }
+            let start = body.len();
+            body.resize(start + n, 0);
+            stream.read_exact(&mut body[start..])?;
+            let mut crlf = [0u8; 2];
+            stream.read_exact(&mut crlf)?;
+        }
+    }
     Ok(Some(Recorded {
         method,
         target,

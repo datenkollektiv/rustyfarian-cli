@@ -3,6 +3,7 @@ mod bench_http;
 mod board;
 mod bundle;
 mod bundles;
+mod cancel;
 mod cli;
 mod detect;
 mod devices;
@@ -15,6 +16,7 @@ mod partitions;
 mod portal;
 mod proc;
 mod ramdisk;
+mod rollouts;
 mod submit;
 mod targets;
 mod toolchain;
@@ -27,7 +29,7 @@ use clap::{CommandFactory as _, Parser};
 
 use cli::{
     BoardCommand, BuildOpts, BundlesCommand, Cli, Command, FleetCommand, HostCommand,
-    PortalCommand, RamdiskCommand, TargetsCommand, WaveCommand,
+    PortalCommand, RamdiskCommand, RolloutsCommand, TargetsCommand, WaveCommand,
 };
 
 fn main() -> ExitCode {
@@ -316,6 +318,70 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             json,
             mgmt_url,
         }),
+        Command::Fleet {
+            command:
+                FleetCommand::Cancel {
+                    device,
+                    action,
+                    confirm,
+                    mgmt_url,
+                },
+        } => cancel::cancel(cancel::CancelArgs {
+            device,
+            action,
+            confirm,
+            mgmt_url,
+        }),
+        Command::Fleet {
+            command: FleetCommand::Rollouts { command },
+        } => match command {
+            RolloutsCommand::List { json, mgmt_url } => {
+                rollouts::list(rollouts::ListArgs { json, mgmt_url })
+            }
+            RolloutsCommand::Show { id, mgmt_url } => {
+                rollouts::show(rollouts::ShowArgs { id, mgmt_url })
+            }
+            RolloutsCommand::Create {
+                name,
+                bundle,
+                groups,
+                success_threshold,
+                error_threshold,
+                success_action,
+                confirm,
+                mgmt_url,
+            } => rollouts::create::create(rollouts::create::CreateArgs {
+                name,
+                bundle,
+                groups,
+                success_threshold,
+                error_threshold,
+                success_action,
+                confirm,
+                mgmt_url,
+            }),
+            RolloutsCommand::Start {
+                id,
+                confirm,
+                mgmt_url,
+            } => rollouts::control::start(rollouts::control::StartArgs {
+                id,
+                confirm,
+                mgmt_url,
+            }),
+            RolloutsCommand::Pause { id, mgmt_url } => {
+                rollouts::control::pause(rollouts::control::PauseArgs { id, mgmt_url })
+            }
+            RolloutsCommand::Resume {
+                id,
+                confirm,
+                mgmt_url,
+            } => rollouts::control::resume(rollouts::control::ResumeArgs {
+                id,
+                confirm,
+                mgmt_url,
+            }),
+        },
         Command::Submit(args) => {
             let Some(bench) =
                 submit::bench_url(args.bench.clone(), std::env::var_os(submit::ENV_URL))

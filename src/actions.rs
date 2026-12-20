@@ -19,7 +19,7 @@ use crate::fleet::{Access, FleetError, Page, PageStatus, StdoutWrite, encode_pat
 
 /// More pages than this is an error, never a cut list: a cut list reads as complete.
 /// Deliberately below `fleet::MAX_PAGES`; the help text's "20 pages" is this value.
-const MAX_PAGES: usize = 20;
+pub(crate) const MAX_PAGES: usize = 20;
 /// A status message longer than this is cut in the table (never in `--json`).
 const MESSAGE_MAX: usize = 200;
 /// Column caps, in characters after escaping.
@@ -61,7 +61,7 @@ fn on_status(device: &str, action: Option<u64>, status: u16) -> Result<PageStatu
 
 /// One page (`content`, optional `total`). Returns the page and the answer's top-level object
 /// with `content` emptied in place, so the merged `--json` keeps the first page's keys (serde_json writes them sorted).
-fn parse_content_page(body: &str) -> Result<(Page<Value>, Map<String, Value>), String> {
+pub(crate) fn parse_content_page(body: &str) -> Result<(Page<Value>, Map<String, Value>), String> {
     let json: Value = serde_json::from_str(body).map_err(|_| "the answer is not valid JSON")?;
     let Value::Object(mut head) = json else {
         return Err("the answer has no \"content\" list".to_string());
@@ -81,7 +81,7 @@ fn parse_content_page(body: &str) -> Result<(Page<Value>, Map<String, Value>), S
 
 /// The server's document re-serialised: the first page's keys (sorted, as in `fleet devices
 /// --json`), `content` joined over all pages in server order, `size` recounted. Without any page (a 204) it is `{"content":[],"size":0,"total":0}`.
-fn merged_document(head: Option<Map<String, Value>>, items: Vec<Value>) -> Value {
+pub(crate) fn merged_document(head: Option<Map<String, Value>>, items: Vec<Value>) -> Value {
     let mut doc = head.unwrap_or_else(|| {
         let mut m = Map::new();
         m.insert("total".to_string(), Value::from(0u64));
@@ -118,7 +118,7 @@ fn numeric_id(action: &Value) -> Option<i128> {
 }
 
 /// Highest numeric id first; rows without a numeric id follow, in server order. Stable.
-fn sorted_newest_first(items: Vec<Value>) -> Vec<Value> {
+pub(crate) fn sorted_newest_first(items: Vec<Value>) -> Vec<Value> {
     let (mut numeric, other): (Vec<Value>, Vec<Value>) =
         items.into_iter().partition(|a| numeric_id(a).is_some());
     numeric.sort_by_key(|a| Reverse(numeric_id(a)));

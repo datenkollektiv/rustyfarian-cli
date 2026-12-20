@@ -16,8 +16,9 @@ use crate::fleet::text::{cell, grid, opt_cell, terminal_safe_json, utc};
 use crate::fleet::view::{Fields, name_in, parse_json};
 use crate::fleet::{Access, FleetError, Method, Request};
 
-mod assign;
+pub(crate) mod assign;
 mod push;
+pub(crate) mod resolve;
 pub use assign::{AssignArgs, assign};
 pub use push::{PushArgs, push};
 
@@ -71,15 +72,15 @@ pub struct ListArgs {
 // ---- the view -------------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct BundleRow {
-    id: u64,
-    name: String,
-    version: String,
-    chip: Option<String>,
+pub(crate) struct BundleRow {
+    pub(crate) id: u64,
+    pub(crate) name: String,
+    pub(crate) version: String,
+    pub(crate) chip: Option<String>,
     size_bytes: Option<u64>,
     sha256: Option<String>,
     created_at: u64,
-    bound_target: Option<String>,
+    pub(crate) bound_target: Option<String>,
     deleted_at: Option<u64>,
     assigned_to: u64,
     installed_on: u64,

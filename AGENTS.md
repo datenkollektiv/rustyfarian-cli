@@ -19,7 +19,7 @@ Beside the bench commands it has `board` (espflash), `host` (toolchain, RAM disk
 - `list` output is pinned to the Python client by `tests/fixtures/power/list.expected`; refresh it with `just sync-list-golden`.
 - `espflash` stays a subprocess; the tool is a client of `serve`, never the server.
 - `fleet` shares one client in `src/fleet.rs` (TLS against one private root, paging, error classes); each command is a sibling file such as `src/devices.rs`, `src/bundles.rs`, `src/actions.rs`.
-- Fleet reads use standard hawkBit routes unless ADR-008 names an exception; `tests/fleet_assign.rs` guards the route list.
+- Fleet reads use standard hawkBit routes unless ADR-008 names an exception; `tests/fleet_assign.rs`, `tests/fleet_rollouts.rs` and `tests/fleet_cancel.rs` guard the route lists.
 - Fleet host tests run against the TLS fake in `tests/support/tls_fake.rs`, never a real server.
 
 ## Development Workflow
