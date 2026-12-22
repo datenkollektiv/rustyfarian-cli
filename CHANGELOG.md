@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
 ### Added
 - `fleet rollouts list|show|start|pause|resume`: staged rollouts of the standard hawkBit Management API, with the full stock state set, a `halted:` line in `show`, a confirmed `start` and `resume` (which names the group the server will release, or the running groups it continues), and a `pause` that exits 0 when it loses a race with a halt (ADR-008)
 - `fleet rollouts create`: one bundle over ordered device groups, after checking the bundle, every device and its chip, and that the name is free; prints each group's halt rule in words, refuses a device with an open action and a filter over the backend's 1024 bytes, reuses or creates the bundle's distribution set and leaves the rollout unstarted (ADR-008)
