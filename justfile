@@ -127,8 +127,9 @@ deny:
 
 # bump one dependency in Cargo.lock only (needs the network): `just update-dep serde_json`, or pin with `just update-dep serde_json 1.0.157`
 [group('CI')]
+[positional-arguments]
 update-dep crate version="":
-    cargo update -p {{ crate }} {{ if version == "" { "" } else { "--precise " + version } }}
+    cargo update -p "$1" ${2:+--precise "$2"}
 
 # build and test on the minimum Rust version in Cargo.toml's rust-version (installed by `just setup rust`)
 [group('CI')]
@@ -145,41 +146,67 @@ ci: verify deny
 
 # run CI jobs via act: all jobs, or one (`just act fmt`; requires Docker + act)
 [group('CI')]
+[positional-arguments]
 act job="":
-    act {{ if job == "" { "" } else { "-j " + job } }} --pull=false -P ubuntu-latest=catthehacker/ubuntu:act-latest {{ ci_repo_flag }}
+    act ${1:+-j "$1"} --pull=false -P ubuntu-latest=catthehacker/ubuntu:act-latest {{ ci_repo_flag }}
 
 # --- Release --------------------------------------------------------------
 # The steps of release-plan.md, one recipe each. Commit, merge to main and push stay with the maintainer.
+# A recipe reads its argument as "$1" and checks it first; it is never interpolated into the script text.
 
 # set the version in Cargo.toml, Cargo.lock and the README install line: `just release-bump 0.2.0`
 [group('Release')]
+[positional-arguments]
 release-bump version:
     #!/usr/bin/env bash
     set -euo pipefail
-    [[ "{{ version }}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "release-bump: version must be X.Y.Z (got '{{ version }}')" >&2; exit 2; }
+    version="$1"
+    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "release-bump: version must be X.Y.Z (got '$version')" >&2; exit 2; }
     old="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
     [ -n "$old" ] || { echo "release-bump: no version in Cargo.toml" >&2; exit 1; }
     grep -q -- '--tag v[0-9][0-9.]* --locked' README.md || { echo "release-bump: no '--tag vX.Y.Z --locked' install line in README.md" >&2; exit 1; }
-    awk -v new="{{ version }}" '!done && /^version = "/ { print "version = \"" new "\""; done = 1; next } { print }' Cargo.toml > Cargo.toml.release-bump
+    awk -v new="$version" '!done && /^version = "/ { print "version = \"" new "\""; done = 1; next } { print }' Cargo.toml > Cargo.toml.release-bump
     mv Cargo.toml.release-bump Cargo.toml
-    sed 's/--tag v[0-9][0-9.]* --locked/--tag v{{ version }} --locked/' README.md > README.md.release-bump
+    sed "s/--tag v[0-9][0-9.]* --locked/--tag v$version --locked/" README.md > README.md.release-bump
     mv README.md.release-bump README.md
     cargo build --quiet
-    awk '/^name = "rustyfarian-cli"$/ { getline; print; exit }' Cargo.lock | grep -qx 'version = "{{ version }}"' || { echo "release-bump: Cargo.lock does not say {{ version }}" >&2; exit 1; }
-    echo "release-bump: $old -> {{ version }} in Cargo.toml, Cargo.lock, README.md"
+    awk '/^name = "rustyfarian-cli"$/ { getline; print; exit }' Cargo.lock | grep -qx "version = \"$version\"" || { echo "release-bump: Cargo.lock does not say $version" >&2; exit 1; }
+    echo "release-bump: $old -> $version in Cargo.toml, Cargo.lock, README.md"
 
 # turn the changelog's [Unreleased] section into [X.Y.Z], dated today, under a fresh empty [Unreleased]
 [group('Release')]
+[positional-arguments]
 release-changelog version:
     #!/usr/bin/env bash
     set -euo pipefail
-    [[ "{{ version }}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "release-changelog: version must be X.Y.Z (got '{{ version }}')" >&2; exit 2; }
+    version="$1"
+    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "release-changelog: version must be X.Y.Z (got '$version')" >&2; exit 2; }
     grep -q '^## \[Unreleased\]$' CHANGELOG.md || { echo "release-changelog: no '## [Unreleased]' heading in CHANGELOG.md" >&2; exit 1; }
-    if grep -q '^## \[{{ version }}\]' CHANGELOG.md; then echo "release-changelog: CHANGELOG.md already has [{{ version }}]" >&2; exit 1; fi
+    if grep -q "^## \[$version\]" CHANGELOG.md; then echo "release-changelog: CHANGELOG.md already has [$version]" >&2; exit 1; fi
     today="$(date +%F)"
-    awk -v heading="## [{{ version }}] - $today" '/^## \[Unreleased\]$/ { print; print ""; print heading; next } { print }' CHANGELOG.md > CHANGELOG.md.release-changelog
+    awk -v heading="## [$version] - $today" '/^## \[Unreleased\]$/ { print; print ""; print heading; next } { print }' CHANGELOG.md > CHANGELOG.md.release-changelog
     mv CHANGELOG.md.release-changelog CHANGELOG.md
-    echo "release-changelog: [Unreleased] -> [{{ version }}] - $today"
+    echo "release-changelog: [Unreleased] -> [$version] - $today"
+
+# prove origin/main has exactly the tree of the tested commit, before tagging: `just release-same-tree 644cabb` (needs the network)
+[group('Release')]
+[positional-arguments]
+release-same-tree commit:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # read as an argument, never interpolated: the script text must not depend on what was typed
+    commit="$1"
+    # a hash, not a branch name: a branch can move after the test
+    [[ "$commit" =~ ^[0-9a-f]{7,40}$ ]] || { echo "release-same-tree: commit must be a hash of 7 to 40 hex digits (got '$commit')" >&2; exit 2; }
+    git rev-parse --verify --quiet "$commit^{commit}" >/dev/null || { echo "release-same-tree: no unique commit $commit in this checkout" >&2; exit 1; }
+    git fetch --quiet origin main
+    merged="$(git rev-parse refs/remotes/origin/main)"
+    if [ "$(git rev-parse "$commit^{tree}")" != "$(git rev-parse "$merged^{tree}")" ]; then
+        echo "release-same-tree: origin/main ${merged:0:7} does not have the tree of $commit:" >&2
+        git diff --stat "$commit" "$merged" >&2
+        exit 1
+    fi
+    echo "release-same-tree: origin/main ${merged:0:7} has the tree of $commit"
 
 # show the four host workflows on origin/main's commit; fails unless all four are green (needs the network)
 [group('Release')]
@@ -220,52 +247,50 @@ release-ci-status:
 
 # tag origin/main as vX.Y.Z and move the major tag, after one confirmation (rustyfarian-ci's release.sh; run on main)
 [group('Release')]
+[positional-arguments]
 release-tag version:
     #!/usr/bin/env bash
     set -euo pipefail
+    version="$1"
+    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "release-tag: version must be X.Y.Z (got '$version')" >&2; exit 2; }
     ci="{{ if ci_dir != "" { ci_dir } else { "../rustyfarian-ci" } }}"
     [ -x "$ci/scripts/release.sh" ] || { echo "release-tag: no $ci/scripts/release.sh; set RUSTYFARIAN_CI" >&2; exit 1; }
-    "$ci/scripts/release.sh" "{{ version }}"
-    echo "release-tag: v{{ version }} pushed"
+    "$ci/scripts/release.sh" "$version"
+    echo "release-tag: v$version pushed"
 
 # install the tagged release into tmp/install-check and run it (needs the network)
 [group('Release')]
+[positional-arguments]
 release-verify version:
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo install --git https://github.com/datenkollektiv/rustyfarian-cli --tag "v{{ version }}" --locked --force --root tmp/install-check
+    version="$1"
+    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "release-verify: version must be X.Y.Z (got '$version')" >&2; exit 2; }
+    cargo install --git https://github.com/datenkollektiv/rustyfarian-cli --tag "v$version" --locked --force --root tmp/install-check
     got="$(tmp/install-check/bin/rustyfarian-cli --version)"
-    [ "$got" = "rustyfarian-cli {{ version }}" ] || { echo "release-verify: installed binary says '$got'" >&2; exit 1; }
+    [ "$got" = "rustyfarian-cli $version" ] || { echo "release-verify: installed binary says '$got'" >&2; exit 1; }
     tmp/install-check/bin/rustyfarian-cli --repo tests/fixtures/power list | diff - tests/fixtures/power/list.expected
-    echo "release-verify: $got installed from tag v{{ version }}, list matches the golden"
-
-# create the GitHub release page for vX.Y.Z with the changelog section as body (needs `gh auth login`)
-[group('Release')]
-release-page version:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    notes="$(awk -v v="{{ version }}" 'index($0, "## [" v "]") == 1 { on = 1; next } /^## \[/ { on = 0 } on' CHANGELOG.md | sed '/./,$!d')"
-    [ -n "$notes" ] || { echo "release-page: CHANGELOG.md has no [{{ version }}] section" >&2; exit 1; }
-    url="$(gh release create "v{{ version }}" --verify-tag --title "v{{ version }}" --notes "$notes")"
-    echo "release-page: $url created"
+    echo "release-verify: $got installed from tag v$version, list matches the golden"
 
 # --- Setup ----------------------------------------------------------------
 
 # install what a fresh clone is missing: rust | tools (default: both)
 [group('Setup')]
+[positional-arguments]
 setup component="":
     #!/usr/bin/env bash
     set -euo pipefail
-    case "{{ component }}" in
+    component="${1-}"
+    case "$component" in
         ""|rust|tools) ;;
-        *) echo "setup: unknown component '{{ component }}' (use rust or tools)" >&2; exit 1 ;;
+        *) echo "setup: unknown component '$component' (use rust or tools)" >&2; exit 1 ;;
     esac
-    if [ -z "{{ component }}" ] || [ "{{ component }}" = rust ]; then
+    if [ -z "$component" ] || [ "$component" = rust ]; then
         rustup component add rustfmt clippy
         [ -n "{{ rust_version }}" ] || { echo "setup: no rust-version in Cargo.toml" >&2; exit 1; }
         rustup toolchain install "{{ rust_version }}" --profile minimal
     fi
-    if [ -z "{{ component }}" ] || [ "{{ component }}" = tools ]; then
+    if [ -z "$component" ] || [ "$component" = tools ]; then
         command -v cargo-deny >/dev/null 2>&1 || cargo install --locked cargo-deny
         command -v cargo-audit >/dev/null 2>&1 || cargo install --locked cargo-audit
         command -v act >/dev/null 2>&1 || echo "hint: install act and Docker to run CI locally (e.g. brew install act)"
@@ -273,7 +298,8 @@ setup component="":
 
 # install the CLI for the current user into $CARGO_HOME/bin (usually ~/.cargo/bin); re-run to update (extra flags go to cargo, e.g. --offline)
 [group('Setup')]
+[positional-arguments]
 install *flags:
-    cargo install --path . --locked --force {{ flags }}
+    cargo install --path . --locked --force "$@"
 
 import? '.devcontainer/yolo.just'
