@@ -23,12 +23,12 @@ Next: `detect`, `run` and the `results.jsonl` writer, so a consumer can run loca
 timeline
     title rustyfarian-cli Roadmap
 
-    Ready     : detect with MAC, chip and USB VID:PID board selection (feature-doc)
+    Ready     : detect with MAC, chip and USB VID:PID board selection (feature-doc) (done v0.2.0)
               : results.jsonl writer with format contract tests (feature-doc)
               : run in four slices (feature-doc) (after detect and the writer)
-              : wave check and canary, ported from rustyfarian-ci (ADR-012, feature-doc)
-              : fleet actions, a device's actions and one action's status history (feature-doc)
-              : fleet rollouts and fleet cancel (feature-doc, ADR-008 amendment)
+              : wave check and canary, ported from rustyfarian-ci (ADR-012, feature-doc) (done v0.2.0)
+              : fleet actions, a device's actions and one action's status history (feature-doc) (done v0.2.0)
+              : fleet rollouts and fleet cancel (feature-doc, ADR-008 amendment) (done v0.3.0)
 
     Near term : doctor and bench-remote-env subcommands
               : Outside-user hygiene: completions, man page, --json on reads, client table, CONTRIBUTING
