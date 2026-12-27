@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-27
+
 ### Added
 - `fleet targets create|rotate --gopass <path>`: puts the device token into gopass only, through `gopass insert -f` on stdin with a cleared environment, and prints one `ok` line, so a pipe works; the path must end in the device id, a bad path, a missing `gopass` or (for create) an existing entry is refused with exit 2 before any server call, and a token the server issued but gopass could not store exits 5 with a recovery command (ADR-015 amendment)
 
