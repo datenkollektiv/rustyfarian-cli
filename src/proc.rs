@@ -6,9 +6,10 @@
 //! ([`SOPS_KEY_ENV`]) for `sops` alone. A child inherits the whole environment by default, and
 //! `cargo build` runs every dependency's `build.rs` with it, so each `Command` is made by
 //! [`command`], which removes all of them, or by [`sops_command`], which keeps the SOPS keys
-//! (ADR-015).
+//! (ADR-015). [`gopass_command`] is the one exception to "inherit and remove": it clears the
+//! environment and passes an allow-list through, because the device token is written to that child.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::process::Command;
 
 use crate::bench_http::ENV_TOKEN;
@@ -35,6 +36,36 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
 /// Like [`command`], but `sops` keeps its age key variables. Only the store code may call this.
 pub fn sops_command(program: impl AsRef<OsStr>) -> Command {
     without_tool_secrets(program)
+}
+
+/// The variables `gopass` (and the `gpg` and pinentry it starts) may inherit, besides `GOPASS_*`.
+const GOPASS_ENV: [&str; 4] = ["HOME", "PATH", "GNUPGHOME", "GPG_TTY"];
+/// The prefix of gopass's own settings; the underscore keeps `GOPASSWORD` out.
+const GOPASS_ENV_PREFIX: &str = "GOPASS_";
+
+/// A `Command` for the absolute `gopass` whose environment is cleared and then holds only
+/// the allow-list: `HOME`, `PATH`, `GNUPGHOME`, `GPG_TTY` and `GOPASS_*` of this process.
+/// The device token goes to this child, so nothing else may follow it (ADR-015).
+pub fn gopass_command(abs: impl AsRef<OsStr>) -> Command {
+    gopass_command_with(abs, std::env::vars_os())
+}
+
+/// [`gopass_command`] over an explicit environment, so a test needs no process-wide change.
+pub fn gopass_command_with(
+    abs: impl AsRef<OsStr>,
+    vars: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Command {
+    let mut cmd = Command::new(abs);
+    cmd.env_clear();
+    for (name, value) in vars {
+        let allowed = name
+            .to_str()
+            .is_some_and(|n| GOPASS_ENV.contains(&n) || n.starts_with(GOPASS_ENV_PREFIX));
+        if allowed {
+            cmd.env(name, value);
+        }
+    }
+    cmd
 }
 
 fn without_tool_secrets(program: impl AsRef<OsStr>) -> Command {
@@ -102,6 +133,59 @@ mod tests {
         }
     }
 
+    /// `/usr/bin/env` prints the environment a gopass child would get: a parent holding
+    /// credentials of every kind must leave it with the allow-list and nothing else.
+    #[test]
+    fn gopass_gets_only_the_allow_list_of_the_environment() {
+        let parent: Vec<(OsString, OsString)> = [
+            ("HOME", "/home/test"),
+            ("PATH", "/usr/bin:/bin"),
+            ("GNUPGHOME", "/home/test/.gnupg"),
+            ("GPG_TTY", "/dev/ttys001"),
+            ("GOPASS_CONFIG", "/home/test/gopass.yml"),
+            ("GOPASS_HOMEDIR", "/home/test/gopass"),
+            ("FLEET_MGMT_URL", "https://leak.example"),
+            ("FLEET_MGMT_USER", "leak-user"),
+            ("FLEET_MGMT_PASSWORD", "leak-password"),
+            ("FLEET_ROOT_CERT", "/leak/root.crt"),
+            ("RUSTYFARIAN_BENCH_TOKEN", "leak-bench"),
+            ("PORTAL_PSK", "leak-psk"),
+            ("PORTAL_WIFI_PASS", "leak-wifi"),
+            ("SOPS_AGE_KEY", "leak-age"),
+            ("SOPS_AGE_KEY_FILE", "/leak/age.txt"),
+            ("AWS_ACCESS_KEY_ID", "leak-aws"),
+            ("GOPASSWORD", "leak-prefix-lookalike"),
+            ("MY_GOPASS_X", "leak-infix"),
+            ("gopass_lower", "leak-case"),
+        ]
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+        .into();
+        let out = gopass_command_with("/usr/bin/env", parent)
+            .output()
+            .expect("run /usr/bin/env");
+        assert!(out.status.success());
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let mut names: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.split_once('=').map(|(k, _)| k))
+            .collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "GNUPGHOME",
+                "GOPASS_CONFIG",
+                "GOPASS_HOMEDIR",
+                "GPG_TTY",
+                "HOME",
+                "PATH"
+            ],
+            "{text}"
+        );
+        assert!(!text.contains("leak"), "{text}");
+        assert!(text.contains("PATH=/usr/bin:/bin"), "{text}");
+    }
+
     /// Any other caller of `sops_command` would hand the age keys to a child that does not need them.
     /// The bare name is matched, not a call, so an alias, a re-export or a function pointer is caught too.
     #[test]
@@ -126,6 +210,34 @@ mod tests {
                 assert!(
                     !text.contains(&needle),
                     "{} names sops_command; only src/portal/psk/store.rs may",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    /// `gopass_command` hands the device token's child its environment; only the targets code may call it.
+    #[test]
+    fn only_the_targets_code_calls_gopass_command() {
+        let needle = ["gopass", "_command"].concat();
+        let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).expect("src dir") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|e| e != "rs")
+                    || path.ends_with("src/proc.rs")
+                    || path.ends_with("src/targets.rs")
+                {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).expect("source");
+                assert!(
+                    !text.contains(&needle),
+                    "{} names gopass_command; only src/targets.rs may",
                     path.display()
                 );
             }

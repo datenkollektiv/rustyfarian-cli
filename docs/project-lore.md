@@ -65,3 +65,12 @@ The fake read the `0\r\n` terminator as the next request line and dropped the so
 After a `Content-Length: 0` answer ureq pools the connection, and its non-blocking probe passes before the close lands, so the next `GET` failed about half the time under load with "peer closed connection without sending TLS close_notify".
 An answer with an unread body forces a fresh connection, which hides the bug.
 Fix: `read_request` in `tests/support/tls_fake.rs` parses chunked request bodies; a fake answer may then have an empty body.
+
+---
+
+## Child Processes
+
+**Killing a child does not end its piped stdout and stderr: a grandchild that inherited them keeps them open, so joined reader threads block past any timeout.**
+`child.kill()` and `wait()` reap only the direct child; a pinentry or gpg-agent that gopass started holds the write ends, and EOF never arrives.
+With the readers in `std::thread::scope`, the scope joins them, and the 60 s insert limit became an indefinite hang after the server had already issued the token.
+Fix: detached reader threads that feed a channel, and a return after kill and reap plus a bounded `READER_GRACE` (`run_core` in `src/targets.rs`); test it with `sh -c 'sleep 30 & sleep 30'` and a 200 ms limit.

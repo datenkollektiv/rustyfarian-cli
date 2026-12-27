@@ -29,6 +29,7 @@ timeline
               : wave check and canary, ported from rustyfarian-ci (ADR-012, feature-doc) (done v0.2.0)
               : fleet actions, a device's actions and one action's status history (feature-doc) (done v0.2.0)
               : fleet rollouts and fleet cancel (feature-doc, ADR-008 amendment) (done v0.3.0)
+              : fleet targets --gopass, token into gopass only (feature-doc) (done v0.3.1)
 
     Near term : doctor and bench-remote-env subcommands
               : Outside-user hygiene: completions, man page, --json on reads, client table, CONTRIBUTING
