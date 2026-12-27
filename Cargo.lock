@@ -852,6 +852,7 @@ dependencies = [
  "tempfile",
  "toml",
  "ureq",
+ "zeroize",
 ]
 
 [[package]]

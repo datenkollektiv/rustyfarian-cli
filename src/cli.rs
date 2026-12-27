@@ -1032,10 +1032,25 @@ pub enum TargetsCommand {
     /// The device is read first: one that already exists is refused (recover a lost token with
     /// `fleet targets rotate`, never with a second create). The create is sent once and never
     /// retried; when its answer is lost, rotate the token.
+    ///
+    /// Without --gopass the token is shown on the terminal and the command refuses a stdout that
+    /// is not one. With --gopass PATH the token is stored only: `gopass insert -f PATH` gets it
+    /// on stdin and the command prints one line, `ok <id>: token in gopass <PATH>`. PATH is
+    /// segments of letters, digits, `.`, `_` and `-` joined by `/`, the last one the device id.
+    /// Before any server call `gopass ls --flat` must work (15 s) and PATH must be free for a
+    /// create (an existing entry, or a directory at PATH, is refused). The insert has 60 s,
+    /// a pinentry prompt included; what gopass prints goes to stderr without the token.
+    ///
+    /// Exit codes: 0 stored; 1 failure; 2 usage or a refusal before any server call (bad PATH,
+    /// no gopass, entry exists); 3 backend unreachable; 4 credentials; 5 the server issued the
+    /// token but gopass did not store it (the message names the `rotate --gopass` that recovers).
     Create {
         /// Device id: 3 to 20 of a-z, 0-9, `-`; not starting with `svc-`
         #[arg(value_name = "ID")]
         id: String,
+        /// Store the token in gopass at PATH (ending in the device id) instead of showing it
+        #[arg(long, value_name = "PATH")]
+        gopass: Option<String>,
         /// Management API base URL [default: $FLEET_MGMT_URL, else https://127.0.0.1:8081]
         #[arg(long, value_name = "URL")]
         mgmt_url: Option<String>,
@@ -1046,6 +1061,11 @@ pub enum TargetsCommand {
     /// is refused, since the new token would end that action as error 2001, unless
     /// --open-action says to do it anyway. The token is made here (16 random bytes, 32 hex
     /// digits) and sent with a PUT, once, never retried; when the answer is lost, rotate again.
+    ///
+    /// --gopass PATH stores the token only, as for `create` (one `ok` line, PATH rules, the 15 s
+    /// and 60 s limits, exit codes 0 to 5); an existing entry at PATH is overwritten (`insert
+    /// -f`). When the insert fails after the server took the new token, the old entry no longer
+    /// works: exit 5, and the message names the rotation to run again.
     Rotate {
         /// Device id: 3 to 20 of a-z, 0-9, `-`; not starting with `svc-`
         #[arg(value_name = "ID")]
@@ -1056,6 +1076,9 @@ pub enum TargetsCommand {
         /// Rotate although the device has an open action (it will end as error 2001)
         #[arg(long)]
         open_action: bool,
+        /// Store the token in gopass at PATH (ending in the device id) instead of showing it
+        #[arg(long, value_name = "PATH")]
+        gopass: Option<String>,
         /// Management API base URL [default: $FLEET_MGMT_URL, else https://127.0.0.1:8081]
         #[arg(long, value_name = "URL")]
         mgmt_url: Option<String>,
@@ -1257,6 +1280,25 @@ mod tests {
     #[test]
     fn cli_definition_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    /// The help quotes the gopass limits; they must follow the constants.
+    #[test]
+    fn the_gopass_help_quotes_the_real_limits() {
+        use crate::targets::{GOPASS_INSERT_LIMIT, GOPASS_LS_LIMIT};
+        let ls = format!("{} s", GOPASS_LS_LIMIT.as_secs());
+        let insert = format!("{} s", GOPASS_INSERT_LIMIT.as_secs());
+        for sub in ["create", "rotate"] {
+            let help = Cli::command()
+                .find_subcommand_mut("fleet")
+                .and_then(|f| f.find_subcommand_mut("targets"))
+                .and_then(|t| t.find_subcommand_mut(sub))
+                .expect("subcommand")
+                .render_long_help()
+                .to_string();
+            assert!(help.contains(&ls), "{sub}: no `{ls}` in {help}");
+            assert!(help.contains(&insert), "{sub}: no `{insert}` in {help}");
+        }
     }
 
     #[test]

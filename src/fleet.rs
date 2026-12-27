@@ -424,7 +424,9 @@ pub enum FleetError {
 impl FleetError {
     /// The one exit-code map of the fleet commands, applied by `main` to whatever error a
     /// command returns: 0 ok, 1 runtime error or refusal, 2 usage (clap), 3 unreachable (no
-    /// connection, or a failed TLS handshake), 4 credentials rejected or missing.
+    /// connection, or a failed TLS handshake), 4 credentials rejected or missing. `fleet targets
+    /// --gopass` adds 2 for a local refusal and 5 for a token gopass did not store, through
+    /// `targets::StoreError`, which `main` checks first.
     pub fn exit_code(&self) -> u8 {
         match self {
             FleetError::Unreachable { .. } | FleetError::Tls { .. } => 3,

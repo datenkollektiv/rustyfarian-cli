@@ -42,13 +42,18 @@ fn main() -> ExitCode {
 
 /// The one place an error becomes an exit code. A `FleetError` carries its class (3 unreachable,
 /// 4 credentials, 1 other); a `PortalError` its own (1, or 3 when the outcome is unknown); a
-/// broken pipe on stdout means the reader left, which is no failure; everything else is 1. Usage
-/// errors (2) never get here: clap exits for them.
+/// `targets::StoreError` (`--gopass`) is 2 for a refusal before any server call and 5 for a
+/// token the server issued that gopass did not store; a broken pipe on stdout means the reader
+/// left, which is no failure; everything else is 1. Usage errors (2) never get here: clap exits
+/// for them.
 fn failure_exit(err: &anyhow::Error) -> ExitCode {
     if reader_left(err) {
         return ExitCode::SUCCESS;
     }
     eprintln!("error: {err:#}");
+    if let Some(e) = err.downcast_ref::<targets::StoreError>() {
+        return ExitCode::from(e.exit_code());
+    }
     if let Some(e) = err.downcast_ref::<portal::PortalError>() {
         return ExitCode::from(e.exit_code());
     }
@@ -282,9 +287,18 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Fleet {
             command:
                 FleetCommand::Targets {
-                    command: TargetsCommand::Create { id, mgmt_url },
+                    command:
+                        TargetsCommand::Create {
+                            id,
+                            gopass,
+                            mgmt_url,
+                        },
                 },
-        } => targets::create(targets::CreateArgs { id, mgmt_url }),
+        } => targets::create(targets::CreateArgs {
+            id,
+            gopass,
+            mgmt_url,
+        }),
         Command::Fleet {
             command:
                 FleetCommand::Targets {
@@ -293,6 +307,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                             id,
                             confirm,
                             open_action,
+                            gopass,
                             mgmt_url,
                         },
                 },
@@ -300,6 +315,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             id,
             confirm,
             open_action,
+            gopass,
             mgmt_url,
         }),
         Command::Fleet {

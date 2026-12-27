@@ -25,6 +25,7 @@ The consumer scripts these commands replace used `curl` and read secrets from en
     A password inside `--mqtt-uri` (`mqtt://user:pass@host`) counts as a secret, and the pre-post stderr line shows that userinfo as `***`.
     Other encodings, such as numeric HTML entities, are not scrubbed.
   - Secret strings are held only in the redacting `Secrets` holder, to scrub the portal's answer, and are dropped when `submit` returns; no `zeroize` dependency.
+    Note (2026-12-27): `zeroize` is now a dependency for the fleet device token (`fleet targets --gopass`), best effort; the portal secrets are unchanged.
 - **Accepted exception:** the Wi-Fi passphrase goes on the argv of `networksetup -setairportnetwork` or `nmcli device wifi connect`, so it is visible in `ps` for that tool's lifetime.
   The scripts joined the same way; the help documents the exception.
   The CLI never prints that argv, and `networksetup` output is shown scrubbed, the passphrase replaced by `***`.
