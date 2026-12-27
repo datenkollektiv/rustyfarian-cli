@@ -37,6 +37,15 @@ Fix: end the generated `Cargo.toml` with an empty `[workspace]` table (as `scrat
 
 ---
 
+## Boards & Flashing
+
+**`board info`, `board device-id` and `board detect` cannot see an ESP8266: espflash 3.0.0 dropped it (esp-rs/espflash#576).**
+All three run `espflash board-info`, which fails with `espflash::chip_detect_error` and "unrecognized magic value: 0xfff0c101", the ESP8266's magic.
+The error lists the supported chips and suggests a hard reset, which does not help.
+Fix: read an ESP8266 with esptool, e.g. `just board-info` in rustyfarian-obegrensad (`uvx esptool flash-id`).
+
+---
+
 ## Test Infrastructure
 
 **`tests/bench_config/live.rs` skips a consumer repo whose sibling checkout is absent, so CI never sees a consumer's new `bench/*.toml` keys.**
